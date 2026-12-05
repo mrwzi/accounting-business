@@ -875,6 +875,21 @@ html[dir="rtl"] .transaction-table.is-empty tbody td{
   text-align: center;
 }
 
+/* Keep the refreshed account menu readable over the rest of the page rules. */
+.account-menu .action-menu-body{background:#fff;color:var(--text);border-color:var(--border);}
+.account-menu .action-menu-section{border-bottom-color:var(--border);}
+.account-menu .action-menu-heading{color:var(--muted);}
+.account-menu .action-menu-language{border-bottom:1px solid var(--border);}
+.account-menu .action-menu-body .btn{color:#344054;background:#fff;border-color:var(--border);}
+.account-menu .action-menu-body .menu-link:focus-visible{outline:2px solid var(--primary);outline-offset:1px;}
+.table-wrap{border-color:var(--border);background:#fff;}
+.table th,.table td{border-bottom-color:#edf0f5;}
+.table th{background:#f7f9fc;color:#667085;}
+.flash{background:#f1f5ff;}
+.flash.error{background:#fff1f2;}
+.flash.success{background:#ecfdf5;}
+.flash.info{background:#fffbeb;}
+
 /* ========== FOOTER ========== */
 .footer{
   margin-top: 30px;
