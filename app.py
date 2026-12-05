@@ -373,17 +373,24 @@ def _apply_persian_currency_default():
         _set_business_native_currency("TOMAN")
 
 
-def _ensure_owner_membership(username):
+def _ensure_legacy_membership(username, role):
     _init_business_registry()
     conn = _master_db()
     try:
         user = conn.execute("SELECT id FROM users WHERE lower(username) = lower(?)", (username,)).fetchone()
         legacy = conn.execute("SELECT id FROM businesses WHERE database_path = '' LIMIT 1").fetchone()
         if user and legacy:
-            conn.execute("INSERT OR IGNORE INTO business_members (business_id, user_id, role, created_at) VALUES (?, ?, 'owner', datetime('now'))", (legacy['id'], user['id']))
+            conn.execute(
+                "INSERT OR IGNORE INTO business_members (business_id, user_id, role, created_at) VALUES (?, ?, ?, datetime('now'))",
+                (legacy['id'], user['id'], role),
+            )
             conn.commit()
     finally:
         conn.close()
+
+
+def _ensure_owner_membership(username):
+    _ensure_legacy_membership(username, "owner")
 
 
 def _select_business_ledger():
@@ -490,6 +497,10 @@ def signup():
             except Exception: error = "That username is already in use."
             finally: conn.close()
             if not error:
+                # Enabled sign-ups join the existing shared workspace as a
+                # member; without this link the next request clears their new
+                # session because they have no business membership.
+                _ensure_legacy_membership(username, "member")
                 _sign_in(username)
                 return _core.redirect(_core.url_for("dashboard"))
     return _core.render_template("auth/signup.html", error=error, disabled=False)
