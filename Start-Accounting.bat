@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Accounting Setup
+title Accounting | Local Workspace
 
 call :find_python
 if defined PYTHON_EXE goto python_ready
@@ -35,7 +35,7 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 goto environment_failed
 )
 
-echo Installing required packages if needed...
+echo Preparing Accounting...
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 goto packages_failed
 
@@ -43,9 +43,10 @@ if "%ACCOUNTING_SETUP_ONLY%"=="1" exit /b 0
 
 echo.
 set PORT=5003
-echo Accounting is starting at http://127.0.0.1:5003
-echo Keep this window open while using the app.
-start "Accounting" http://127.0.0.1:5003
+echo Starting your local workspace at http://127.0.0.1:%PORT%
+echo Your browser will open when Accounting is ready.
+echo Keep this window open while using the app. Close it to stop Accounting.
+start "" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0Wait-For-Accounting.ps1" -Port %PORT%
 ".venv\Scripts\python.exe" app.py
 echo.
 echo Accounting has stopped.

@@ -1,3 +1,33 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Set up · Accounting</title><link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}"></head>
-<body><main class="container"><section class="card" style="max-width:560px;margin:60px auto;"><h1 class="h1">Set up your workspace</h1><p class="muted">Create the first owner account. Your workspace starts completely empty.</p>{% if error %}<div class="flash error">{{ error }}</div>{% endif %}<form method="post" style="margin-top:16px;"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="form-row"><div class="col-12"><label class="muted">Owner username</label><input name="username" autocomplete="username" required autofocus></div><div class="col-12"><label class="muted">Default currency</label><select name="reporting_currency"><option value="USD" selected>USD</option><option value="TOMAN">Toman</option></select><div class="field-help">Choose the native currency used for entries and totals. No automatic conversion is applied.</div></div><div class="col-12"><label class="muted">Password</label><input name="password" type="password" autocomplete="new-password" minlength="12" required></div><div class="col-12"><label class="muted">Confirm password</label><input name="confirm_password" type="password" autocomplete="new-password" minlength="12" required></div></div><button class="btn primary" style="margin-top:16px;" type="submit">Create workspace</button></form></section></main></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up your workspace · Accounting</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+  <main class="auth-shell">
+    <div class="auth-brand"><span class="brand-mark" aria-hidden="true">A</span><span>Accounting</span></div>
+    <section class="card auth-card">
+      <p class="eyebrow">First time here?</p>
+      <h1 class="h1">Set up your workspace</h1>
+      <p class="muted">Create your owner account to get started. Your books will begin empty.</p>
+      {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+      <form method="post" class="auth-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username" required autofocus>
+        <label for="reporting_currency">Workspace currency</label>
+        <select id="reporting_currency" name="reporting_currency"><option value="USD" selected>USD · US dollar</option><option value="TOMAN">Toman</option></select>
+        <p class="field-help">This is the default for new entries. You can change it later in Settings.</p>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
+        <label for="confirm_password">Confirm password</label>
+        <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="12" required>
+        <button class="btn primary auth-submit" type="submit">Create workspace</button>
+      </form>
+      <p class="auth-footnote">Your accounting records are stored in this workspace’s database.</p>
+    </section>
+  </main>
+</body>
+</html>
