@@ -98,7 +98,8 @@ _core.__dict__["print"] = _safe_core_print
 # Maintained integration layer.  The recovered core is deliberately left
 # untouched: it continues to own the existing journal and UI routes while this
 # source file owns integrations and new processor-specific behaviour.
-PAYMENT_METHODS = ("Cash", "e-Transfer", "Crypto", "Card", "Stripe", "PayPal", "Other")
+PAYMENT_METHOD_OPTIONS = ("Cash", "e-Transfer", "Card", "Crypto", "Stripe", "PayPal", "Other")
+PAYMENT_METHODS = frozenset(PAYMENT_METHOD_OPTIONS)
 PROCESSOR_METHODS = frozenset({"Stripe", "PayPal"})
 CATALOG_CACHE_SECONDS = max(30, int(os.environ.get("ACCDIVIDE_CATALOG_CACHE_SECONDS", "300")))
 _catalog_cache = {"expires": 0.0, "products": None}
@@ -114,7 +115,7 @@ SYSTEM_EXPENSE_TEMPLATES = {
 def _configure_core_options():
 
     """Expose new methods/templates to every recovered-core form and filter."""
-    _core.PAYMENT_METHODS = set(PAYMENT_METHODS)
+    _core.PAYMENT_METHODS = set(PAYMENT_METHOD_OPTIONS)
     _core.SUPPORTED_FX_CURRENCIES = {"USD", "CAD", "TOMAN"}
     _core.REVENUE_TEMPLATES.update({
         "stripe_sale": {"label": "Stripe Sale", "category": "Stripe Sale"},
@@ -250,11 +251,68 @@ def _actor():
     return session.get("user") or "accounting-api"
 
 # Readable onboarding layer for fresh, GitHub-ready installations.
+LOGIN_ATTEMPT_LIMIT = 5
+LOGIN_ATTEMPT_WINDOW_SECONDS = 15 * 60
+LOGIN_LOCKOUT_SECONDS = 15 * 60
+
+
 def _auth_db():
     conn = _core.db.master_connect()
     conn.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS login_attempts (
+        identity_hash TEXT PRIMARY KEY,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        window_started INTEGER NOT NULL,
+        locked_until INTEGER NOT NULL DEFAULT 0
+    )""")
     conn.commit()
     return conn
+
+
+def _login_identity_hash(username):
+    """Hash account and client address so throttling metadata stores no raw IP."""
+    address = request.remote_addr or "unknown"
+    normalized_username = (username or "").casefold()
+    payload = f"{address}\0{normalized_username}".encode("utf-8")
+    secret = str(_core.app.secret_key).encode("utf-8")
+    return hmac.new(secret, payload, "sha256").hexdigest()
+
+
+def _login_is_locked(conn, identity_hash, now=None):
+    now = int(now if now is not None else time.time())
+    row = conn.execute(
+        "SELECT locked_until, window_started FROM login_attempts WHERE identity_hash = ?",
+        (identity_hash,),
+    ).fetchone()
+    if not row:
+        return False
+    if int(row["locked_until"] or 0) > now:
+        return True
+    if now - int(row["window_started"]) >= LOGIN_ATTEMPT_WINDOW_SECONDS:
+        conn.execute("DELETE FROM login_attempts WHERE identity_hash = ?", (identity_hash,))
+        conn.commit()
+    return False
+
+
+def _record_failed_login(conn, identity_hash, now=None):
+    now = int(now if now is not None else time.time())
+    row = conn.execute(
+        "SELECT attempts, window_started FROM login_attempts WHERE identity_hash = ?",
+        (identity_hash,),
+    ).fetchone()
+    if not row or now - int(row["window_started"]) >= LOGIN_ATTEMPT_WINDOW_SECONDS:
+        attempts, window_started = 1, now
+    else:
+        attempts, window_started = int(row["attempts"]) + 1, int(row["window_started"])
+    locked_until = now + LOGIN_LOCKOUT_SECONDS if attempts >= LOGIN_ATTEMPT_LIMIT else 0
+    conn.execute(
+        """INSERT INTO login_attempts(identity_hash, attempts, window_started, locked_until)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(identity_hash) DO UPDATE SET attempts=excluded.attempts,
+             window_started=excluded.window_started, locked_until=excluded.locked_until""",
+        (identity_hash, attempts, window_started, locked_until),
+    )
+    conn.commit()
 
 BUSINESS_DB_DIR = Path(os.environ.get("ACCOUNTING_BUSINESS_DB_DIR") or PROJECT_DIR / "instance" / "businesses").resolve()
 
@@ -471,13 +529,20 @@ def login():
     error = None
     if request.method == "POST":
         username = _username(request.form.get("username"))
+        identity_hash = _login_identity_hash(username)
         conn = _auth_db()
-        try: user = conn.execute("SELECT username, password_hash FROM users WHERE username = ?", (username or "",)).fetchone()
-        finally: conn.close()
-        if user and check_password_hash(user["password_hash"], request.form.get("password", "")):
-            _sign_in(user["username"])
-            return _core.redirect(_core.url_for("dashboard"))
-        error = "Incorrect username or password."
+        try:
+            if not _login_is_locked(conn, identity_hash):
+                user = conn.execute("SELECT username, password_hash FROM users WHERE username = ?", (username or "",)).fetchone()
+                if user and check_password_hash(user["password_hash"], request.form.get("password", "")):
+                    conn.execute("DELETE FROM login_attempts WHERE identity_hash = ?", (identity_hash,))
+                    conn.commit()
+                    _sign_in(user["username"])
+                    return _core.redirect(_core.url_for("dashboard"))
+                _record_failed_login(conn, identity_hash)
+        finally:
+            conn.close()
+        error = "Incorrect username or password. If you have tried several times, wait 15 minutes before trying again."
     return _core.render_template("auth/login.html", error=error)
 
 def signup():
@@ -774,7 +839,7 @@ def new_revenue():
     return _core.render_template(
         "revenue_form.html", partners=_core.config.PARTNERS,
         revenue_templates=_core.REVENUE_TEMPLATES, products=_core.PRODUCTS,
-        payment_methods=list(PAYMENT_METHODS),
+        payment_methods=list(PAYMENT_METHOD_OPTIONS),
     )
 
 
@@ -786,7 +851,7 @@ def new_expense():
     return _core.render_template(
         "expense_form.html", partners=_core.config.PARTNERS,
         has_partner_split=len(_core.config.PARTNERS) > 1,
-        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHODS),
+        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHOD_OPTIONS),
     )
 
 
@@ -802,7 +867,7 @@ def edit_revenue(row_id: int):
     return _core.render_template(
         "revenue_form.html", partners=_core.config.PARTNERS,
         revenue_templates=_core.REVENUE_TEMPLATES, products=_core.PRODUCTS,
-        payment_methods=list(PAYMENT_METHODS), edit_row=row,
+        payment_methods=list(PAYMENT_METHOD_OPTIONS), edit_row=row,
     )
 
 
@@ -818,7 +883,7 @@ def edit_expense(row_id: int):
     return _core.render_template(
         "expense_form.html", partners=_core.config.PARTNERS,
         has_partner_split=len(_core.config.PARTNERS) > 1,
-        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHODS), edit_row=row,
+        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHOD_OPTIONS), edit_row=row,
     )
 
 
@@ -894,7 +959,7 @@ def export_business_backup():
         source_conn.backup(destination)
         # The legacy ledger is also the user/business registry. Strip only the
         # registry tables from its exported copy, not accounting records.
-        for table in ("business_members", "businesses", "users"):
+        for table in ("business_members", "businesses", "users", "login_attempts"):
             destination.execute(f"DROP TABLE IF EXISTS {table}")
         destination.commit()
     finally:

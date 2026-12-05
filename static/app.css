@@ -297,6 +297,7 @@ select option,select option:checked,select option:hover{background-color:#fff;co
 .settings-currency-form label{display:block;margin-bottom:6px;color:#344054;font-size:13px;font-weight:600;}
 .settings-currency-controls{display:flex;gap:9px;}
 .settings-currency-controls select{min-width:0;}
+.settings-currency-controls .btn{min-width:130px;white-space:nowrap;}
 .field-help{margin:7px 0 0;color:var(--muted);font-size:12px;}
 .settings-links{display:grid;}
 .settings-link{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 2px;border-top:1px solid #edf0f5;color:#344054;}
@@ -874,6 +875,12 @@ html[dir="rtl"] .transaction-table .amount-cell{
 html[dir="rtl"] .transaction-table.is-empty tbody td{
   text-align: center;
 }
+
+.chart-grid{stroke:#e8edf4;}
+.chart-empty-state{display:flex;align-items:center;gap:13px;min-height:210px;padding:18px;color:#344054;}
+.chart-empty-icon{display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:12px;background:#eef3ff;color:var(--primary);font-size:22px;font-weight:700;}
+.chart-empty-state strong{display:block;margin-bottom:3px;font-size:14px;}
+.chart-empty-state .muted{max-width:380px;font-size:13px;}
 
 /* Keep the refreshed account menu readable over the rest of the page rules. */
 .account-menu .action-menu-body{background:#fff;color:var(--text);border-color:var(--border);}

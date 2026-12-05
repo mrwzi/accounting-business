@@ -428,10 +428,11 @@
   const chartText = (text) => languageStrings[text] || Object.entries(languageTokens)
     .sort(([left], [right]) => right.length - left.length)
     .reduce((result, [from, to]) => result.replaceAll(from, to), text);
-  if (chartEl && chartData.length) {
+  const hasTrendData = chartData.some((d) => Number(d.revenue) > 0 || Number(d.expenses) > 0);
+  if (chartEl && chartData.length && hasTrendData) {
     const w = Math.max(chartEl.clientWidth || 700, 320);
     const h = 220;
-    const padL = 46, padR = 12, padT = 14, padB = 26;
+    const padL = 46, padR = 34, padT = 14, padB = 26;
     const maxVal = Math.max(1, ...chartData.map((d) => Math.max(d.revenue, d.expenses)));
     const stepX = (w - padL - padR) / Math.max(1, chartData.length - 1);
     const yFor = (v) => padT + (h - padT - padB) * (1 - v / maxVal);
@@ -448,7 +449,7 @@
     }).join("");
 
     const xLabels = chartData.map((d, i) => {
-      if (chartData.length > 8 && i % 2 !== 0) return "";
+      if (chartData.length > 8 && i % 2 !== 0 && i !== chartData.length - 1) return "";
       return `<text x="${xFor(i).toFixed(1)}" y="${h - 6}" class="chart-axis-label" text-anchor="middle">${chartText(d.label.split(" ")[0])}</text>`;
     }).join("");
 
@@ -464,7 +465,7 @@
         <span class="chart-legend-item"><span class="chart-swatch chart-swatch-expenses"></span>${chartText('Expenses')}</span>
       </div>`;
   } else if (chartEl) {
-    chartEl.innerHTML = `<div class="muted">${chartText('Not enough data yet for a trend chart.')}</div>`;
+    chartEl.innerHTML = `<div class="chart-empty-state"><span class="chart-empty-icon" aria-hidden="true">↗</span><div><strong>${chartText('Your trend will show up here')}</strong><div class="muted">${chartText('Add income or expenses to see how your business is doing over time.')}</div></div></div>`;
   }
 })();
 </script>
