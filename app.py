@@ -98,7 +98,8 @@ _core.__dict__["print"] = _safe_core_print
 # Maintained integration layer.  The recovered core is deliberately left
 # untouched: it continues to own the existing journal and UI routes while this
 # source file owns integrations and new processor-specific behaviour.
-PAYMENT_METHODS = ("Cash", "e-Transfer", "Crypto", "Card", "Stripe", "PayPal", "Other")
+PAYMENT_METHOD_OPTIONS = ("Cash", "e-Transfer", "Card", "Crypto", "Stripe", "PayPal", "Other")
+PAYMENT_METHODS = frozenset(PAYMENT_METHOD_OPTIONS)
 PROCESSOR_METHODS = frozenset({"Stripe", "PayPal"})
 CATALOG_CACHE_SECONDS = max(30, int(os.environ.get("ACCDIVIDE_CATALOG_CACHE_SECONDS", "300")))
 _catalog_cache = {"expires": 0.0, "products": None}
@@ -114,7 +115,7 @@ SYSTEM_EXPENSE_TEMPLATES = {
 def _configure_core_options():
 
     """Expose new methods/templates to every recovered-core form and filter."""
-    _core.PAYMENT_METHODS = set(PAYMENT_METHODS)
+    _core.PAYMENT_METHODS = set(PAYMENT_METHOD_OPTIONS)
     _core.SUPPORTED_FX_CURRENCIES = {"USD", "CAD", "TOMAN"}
     _core.REVENUE_TEMPLATES.update({
         "stripe_sale": {"label": "Stripe Sale", "category": "Stripe Sale"},
@@ -774,7 +775,7 @@ def new_revenue():
     return _core.render_template(
         "revenue_form.html", partners=_core.config.PARTNERS,
         revenue_templates=_core.REVENUE_TEMPLATES, products=_core.PRODUCTS,
-        payment_methods=list(PAYMENT_METHODS),
+        payment_methods=list(PAYMENT_METHOD_OPTIONS),
     )
 
 
@@ -786,7 +787,7 @@ def new_expense():
     return _core.render_template(
         "expense_form.html", partners=_core.config.PARTNERS,
         has_partner_split=len(_core.config.PARTNERS) > 1,
-        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHODS),
+        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHOD_OPTIONS),
     )
 
 
@@ -802,7 +803,7 @@ def edit_revenue(row_id: int):
     return _core.render_template(
         "revenue_form.html", partners=_core.config.PARTNERS,
         revenue_templates=_core.REVENUE_TEMPLATES, products=_core.PRODUCTS,
-        payment_methods=list(PAYMENT_METHODS), edit_row=row,
+        payment_methods=list(PAYMENT_METHOD_OPTIONS), edit_row=row,
     )
 
 
@@ -818,7 +819,7 @@ def edit_expense(row_id: int):
     return _core.render_template(
         "expense_form.html", partners=_core.config.PARTNERS,
         has_partner_split=len(_core.config.PARTNERS) > 1,
-        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHODS), edit_row=row,
+        expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHOD_OPTIONS), edit_row=row,
     )
 
 
