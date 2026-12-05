@@ -1,27 +1,52 @@
 {% extends "layout.html" %}
-{% block title %}Settings & tools - My Business{% endblock %}
+{% block title %}Settings - {{ g.business.name if g.business else 'Accounting' }}{% endblock %}
 {% block content %}
-<style>
-  .tools-panel{max-width:900px;margin:0 auto;padding:26px}.tools-panel .h1{margin:0}.tools-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}.tools-actions .btn{min-width:150px;justify-content:center}@media(max-width:600px){.tools-panel{padding:20px}.tools-actions{display:grid;grid-template-columns:1fr}.tools-actions .btn{width:100%}}
-</style>
-<section class="card tools-panel">
-  <div class="h1">{{ t('tools.title', 'Settings & tools') }}</div>
-  <p class="muted">{{ t('tools.simple_intro', 'Business reports, partners, backups, and activity history.') }}</p>
-  <form method="post" style="max-width:360px;margin-top:20px;">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label class="muted">Native workspace currency</label>
-    <div style="display:flex;gap:8px;margin-top:6px;">
-      <select name="reporting_currency"><option value="USD" {{ 'selected' if reporting_currency == 'USD' else '' }}>USD</option><option value="TOMAN" {{ 'selected' if reporting_currency == 'TOMAN' else '' }}>Toman</option></select>
-      <button class="btn" type="submit">Save</button>
-    </div>
-    <div class="field-help">Toman is stored as the native unit and is not converted to USD.</div>
-  </form>
-  <div class="tools-actions">
-    <a class="btn primary" href="{{ url_for('partner_settings') }}">{{ t('tools.manage_partners', 'Manage partners') }}</a>
-    <a class="btn" href="{{ url_for('exports_page') }}">{{ t('tools.reports', 'Reports') }}</a>
-    <a class="btn" href="{{ url_for('export_all') }}">{{ t('tools.export_csv', 'Export CSV') }}</a>
-    <a class="btn" href="{{ url_for('export_backup_db') }}">{{ t('tools.download_backup', 'Download backup') }}</a>
-    <a class="btn" href="{{ url_for('audit_log_page') }}">{{ t('tools.activity_log', 'Activity log') }}</a>
+<header class="page-heading">
+  <div>
+    <p class="eyebrow">{{ g.business.name if g.business else 'Workspace' }}</p>
+    <h1 class="h1">{{ t('tools.title', 'Settings') }}</h1>
+    <p class="muted">Set up your workspace and manage your records.</p>
   </div>
-</section>
+</header>
+
+<div class="settings-grid">
+  <section class="card settings-card">
+    <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">◎</span><div><h2 class="h2">Workspace currency</h2><p class="muted">Choose the currency used for new entries and totals.</p></div></div>
+    <form method="post" class="settings-currency-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="reporting_currency">Default currency</label>
+      <div class="settings-currency-controls">
+        <select id="reporting_currency" name="reporting_currency">
+          <option value="USD" {{ 'selected' if reporting_currency == 'USD' else '' }}>USD · US dollar</option>
+          <option value="TOMAN" {{ 'selected' if reporting_currency == 'TOMAN' else '' }}>Toman</option>
+        </select>
+        <button class="btn primary" type="submit">Save currency</button>
+      </div>
+      <p class="field-help">Changing this setting does not convert or edit existing entries.</p>
+    </form>
+  </section>
+
+  <section class="card settings-card">
+    <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">♧</span><div><h2 class="h2">People and products</h2><p class="muted">Keep your team and income categories up to date.</p></div></div>
+    <div class="settings-links">
+      <a class="settings-link" href="{{ url_for('partner_settings') }}"><span><strong>Manage partners</strong><small>Update who shares income and expenses</small></span><span aria-hidden="true">→</span></a>
+      <a class="settings-link" href="{{ url_for('products_page') }}"><span><strong>Manage products</strong><small>Edit the products used on income entries</small></span><span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+
+  <section class="card settings-card">
+    <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">▤</span><div><h2 class="h2">Reports and activity</h2><p class="muted">Review your numbers or download a spreadsheet.</p></div></div>
+    <div class="settings-links">
+      <a class="settings-link" href="{{ url_for('exports_page') }}"><span><strong>Reports</strong><small>View and export business reports</small></span><span aria-hidden="true">→</span></a>
+      <a class="settings-link" href="{{ url_for('export_all') }}"><span><strong>Export CSV</strong><small>Download your entries as a spreadsheet</small></span><span aria-hidden="true">→</span></a>
+      <a class="settings-link" href="{{ url_for('audit_log_page') }}"><span><strong>Activity history</strong><small>See changes made in this workspace</small></span><span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+
+  <section class="card settings-card settings-backup-card">
+    <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">↓</span><div><h2 class="h2">Backup</h2><p class="muted">Keep a copy of your accounting records somewhere safe.</p></div></div>
+    <p class="settings-note">Your backup contains this workspace’s accounting records. Download it regularly and store it somewhere private.</p>
+    <a class="btn" href="{{ url_for('export_backup_db') }}">Download workspace backup</a>
+  </section>
+</div>
 {% endblock %}

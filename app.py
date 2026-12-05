@@ -969,4 +969,6 @@ for _name in dir(_core):
 if __name__ == "__main__":
     db.init_db()
     port = int(os.environ.get("PORT", "5003"))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    # The bundled launcher is for a single local user. Keep the development
+    # server on loopback so another device on the network cannot reach it.
+    app.run(host="127.0.0.1", port=port, debug=False)
