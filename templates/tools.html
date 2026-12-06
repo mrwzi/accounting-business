@@ -5,13 +5,13 @@
   <div>
     <p class="eyebrow">{{ g.business.name if g.business else 'Workspace' }}</p>
     <h1 class="h1">{{ t('tools.title', 'Settings') }}</h1>
-    <p class="muted">Set up your workspace and manage your records.</p>
+    <p class="muted">Set your default currency, manage people and products, and download reports or backups.</p>
   </div>
 </header>
 
 <div class="settings-grid">
   <section class="card settings-card">
-    <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">◎</span><div><h2 class="h2">Workspace currency</h2><p class="muted">Choose the currency used for new entries and totals.</p></div></div>
+    <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">◎</span><div><h2 class="h2">Workspace currency</h2><p class="muted">Choose the default currency for new income and expenses and for displayed totals.</p></div></div>
     <form method="post" class="settings-currency-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label for="reporting_currency">Default currency</label>
@@ -22,7 +22,7 @@
         </select>
         <button class="btn primary" type="submit">Save currency</button>
       </div>
-      <p class="field-help">Changing this setting does not convert or edit existing entries.</p>
+      <p class="field-help">Existing entries keep their original currency and amounts. Changing this setting does not convert past records.</p>
     </form>
   </section>
 

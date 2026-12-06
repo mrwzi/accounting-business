@@ -730,6 +730,56 @@ def change_password():
         finally: conn.close()
     return _core.render_template("change_password.html", username=username, error=error)
 
+
+def security_check_page():
+    """Show a plain status page for the current signed-in workspace."""
+    if not session.get("logged_in"):
+        return _core.redirect(_core.url_for("login"))
+    return _core.render_template("security_check.html")
+
+
+def api_security_check():
+    """Check the current app session and workspace without legacy env admins.
+
+    The recovered page previously checked ADMIN_USERS and a login timestamp
+    that the current database-backed sign-in flow does not use. That caused
+    valid users to be logged out. Report the actual checks the app enforces.
+    """
+    username = session.get("user")
+    logged_in = bool(session.get("logged_in") and username)
+    session_ok = False
+    user_ok = False
+    workspace_ok = False
+    db_ok = False
+    if logged_in:
+        try:
+            expected_version = _core._current_session_version(username)
+            session_ok = session.get("session_version") == expected_version
+            conn = _auth_db()
+            try:
+                user_ok = conn.execute(
+                    "SELECT 1 FROM users WHERE lower(username) = lower(?)", (username,)
+                ).fetchone() is not None
+            finally:
+                conn.close()
+            workspace_ok = bool(getattr(g, "business", None))
+            if workspace_ok:
+                ledger = _core.db.connect()
+                try:
+                    db_ok = ledger.execute("SELECT 1").fetchone() is not None
+                finally:
+                    ledger.close()
+        except Exception:
+            _core.app.logger.exception("Workspace security status check failed")
+    checks = {
+        "session": {"ok": session_ok, "message": "Signed-in session is active." if session_ok else "Sign in again to refresh this session."},
+        "user": {"ok": user_ok, "message": "Account exists in this workspace." if user_ok else "Account could not be verified."},
+        "workspace": {"ok": workspace_ok, "message": "A workspace is selected." if workspace_ok else "No workspace is selected."},
+        "database": {"ok": db_ok, "message": "Workspace database is responding." if db_ok else "Workspace database could not be reached."},
+    }
+    ok = all(result["ok"] for result in checks.values())
+    return jsonify({"ok": ok, "checks": checks}), (200 if ok else 401 if not logged_in else 503)
+
 # The migration is additive: existing data stays in the legacy ledger.
 _init_business_registry()
 _core.app.before_request(_select_business_ledger)
@@ -1030,7 +1080,16 @@ def ingest_confirmed_payment():
 # Replace legacy environment-only authentication and add first-run pages.
 _original_partner_settings = _core.app.view_functions["partner_settings"]
 _core.app.jinja_env.globals["is_owner"] = _is_owner
-_core.app.view_functions.update({"login": login, "change_password": change_password, "partner_settings": partner_settings, "products_page": products_page, "tools": tools, "export_backup_db": export_business_backup})
+_core.app.view_functions.update({
+    "login": login,
+    "change_password": change_password,
+    "partner_settings": partner_settings,
+    "products_page": products_page,
+    "tools": tools,
+    "export_backup_db": export_business_backup,
+    "security_check": security_check_page,
+    "api_security_check": api_security_check,
+})
 _core.app.add_url_rule("/setup", endpoint="setup", view_func=setup, methods=["GET", "POST"])
 _core.app.add_url_rule("/signup", endpoint="signup", view_func=signup, methods=["GET", "POST"])
 _core.app.add_url_rule("/tools", endpoint="tools", view_func=tools, methods=["GET", "POST"])

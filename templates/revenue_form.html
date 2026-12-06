@@ -4,12 +4,12 @@
 
 <div class="card form-card" style="max-width:900px;margin:0 auto;">
   <div class="form-header">
-    <div class="h1">{% if edit_row %}Edit Income{% else %}Add Income{% endif %}</div>
+    <h1 class="h1">{% if edit_row %}Edit Income{% else %}Add Income{% endif %}</h1>
     <div class="muted">
       {% if edit_row %}
         Saving writes a reversing entry for the original plus a new corrected entry — nothing is deleted.
       {% else %}
-        Money received from customers
+        Money received from customers. Add expenses separately so your profit includes costs.
       {% endif %}
     </div>
   </div>
@@ -19,23 +19,23 @@
     {% if not edit_row %}<input type="hidden" name="idempotency_key" value="{{ new_idempotency_key() }}">{% endif %}
     <div class="form-grid">
       <div class="field">
-        <label class="muted">Date</label>
-        <input name="entry_date" type="date" value="{{ edit_row.entry_date if edit_row else '' }}">
+        <label for="revenue_entry_date" class="muted">Date</label>
+        <input id="revenue_entry_date" name="entry_date" type="date" value="{{ edit_row.entry_date if edit_row else '' }}">
       </div>
 
       <div class="field">
-        <label class="muted">Gross sale amount (what customer paid)</label>
+        <label for="revenue_amount_original" class="muted">Gross sale amount (what customer paid)</label>
         <input name="amount_original" id="revenue_amount_original" type="number" step="0.01" placeholder="0.00" required value="{{ '%.2f'|format(edit_row.amount_original) if edit_row else '' }}">
       </div>
 
       <div class="field">
-        <label class="muted">Profit kept (after processor fee)</label>
+        <label for="revenue_profit_kept_amount" class="muted">Amount received after processor fee</label>
         <input name="profit_kept_amount" id="revenue_profit_kept_amount" type="number" step="0.01" placeholder="defaults to gross amount" value="{{ '%.2f'|format(edit_row.profit_kept_amount) if edit_row and edit_row.profit_kept_amount else '' }}">
-        <div class="field-help">Your net retained amount. The processor fee is entered separately as an expense.</div>
+        <div class="field-help">Enter the payout after fees. To show the fee in your expenses, record it separately; do not subtract it twice.</div>
       </div>
 
       <div class="field">
-        <label class="muted">Currency</label>
+        <label for="revenue_currency" class="muted">Currency</label>
         <select name="currency" id="revenue_currency">
           <option value="USD" {{ 'selected' if (edit_row and edit_row.currency=='USD') or (not edit_row and reporting_currency=='USD') else '' }}>USD</option>
           <option value="TOMAN" {{ 'selected' if (edit_row and edit_row.currency=='TOMAN') or (not edit_row and reporting_currency=='TOMAN') else '' }}>Toman</option>
@@ -44,13 +44,13 @@
       </div>
 
       <div class="field">
-        <label class="muted">FX to USD</label>
+        <label for="revenue_fx_to_usd" class="muted">Conversion rate to USD</label>
         <input name="fx_to_usd" id="revenue_fx_to_usd" type="number" step="0.000001" placeholder="1.0" value="{{ edit_row.fx_to_usd if edit_row else '' }}">
       </div>
 
       <div class="field">
-        <label class="muted">Collected by</label>
-        <select name="collected_by" required>
+        <label for="revenue_collected_by" class="muted">Received by</label>
+        <select id="revenue_collected_by" name="collected_by" required>
           {% for p in partners %}
             <option value="{{ p }}" {{ 'selected' if edit_row and edit_row.collected_by==p else '' }}>{{ p }}</option>
           {% endfor %}
@@ -58,7 +58,7 @@
       </div>
 
       <div class="field">
-        <label class="muted">Product or service</label>
+        <label for="revenue_product" class="muted">Product or service</label>
         <select name="product" id="revenue_product">
           <option value="general_income">No product selected</option>
           {% for key, product in products.items() %}
@@ -69,7 +69,7 @@
       </div>
 
       <div class="field">
-        <label class="muted">Payment method</label>
+        <label for="revenue_payment_method" class="muted">Where the money was received</label>
         <select name="payment_method" id="revenue_payment_method" required>
           {% for method in payment_methods %}
             <option value="{{ method }}" {{ 'selected' if edit_row and edit_row.payment_method==method else '' }}>{{ method }}</option>
@@ -81,7 +81,7 @@
         <label class="muted">Transaction title</label>
         <input id="revenue_description_preview" readonly>
         <div class="field-help">
-          Generated automatically from the payment method and amount.
+          Generated automatically. This is a transaction label; it does not change the amounts.
         </div>
       </div>
 
@@ -91,8 +91,8 @@
       </div>
 
       <div class="field field-full">
-        <label class="muted">Note</label>
-        <input name="note" placeholder="journal note (required)" required value="{{ edit_row.note if edit_row else '' }}">
+        <label for="revenue_note" class="muted">Note (required)</label>
+        <input id="revenue_note" name="note" placeholder="Short explanation for your records" required value="{{ edit_row.note if edit_row else '' }}">
       </div>
 
       {% if edit_row %}
@@ -167,11 +167,13 @@
       const profit = formatTemplateAmount(profitKeptEl ? profitKeptEl.value : "") || amount;
       const customDescription = customDescriptionEl ? customDescriptionEl.value.trim() : "";
 
-      if (template === "Cash") return `Cash Profit - $${amount || "0"} Sale`;
-      if (template === "e-Transfer") return `e-Transfer Profit - $${amount || "0"} Sale`;
-      if (template === "Crypto") return `Crypto Profit - $${amount || "0"} Sale`;
-      if (template === "Stripe") return `Stripe Sale - $${amount || "0"} gross ($${profit || "0"} kept)`;
-      if (template === "PayPal") return `PayPal Sale - $${amount || "0"} gross ($${profit || "0"} kept)`;
+      const currency = currencyEl ? currencyEl.value : "USD";
+      const symbol = currency === "USD" ? "$" : currency === "TOMAN" ? "Toman " : `${currency} `;
+      if (template === "Cash") return `Cash sale - ${symbol}${amount || "0"}`;
+      if (template === "e-Transfer") return `e-Transfer sale - ${symbol}${amount || "0"}`;
+      if (template === "Crypto") return `Crypto sale - ${symbol}${amount || "0"}`;
+      if (template === "Stripe") return `Stripe sale - ${symbol}${amount || "0"} gross (${symbol}${profit || "0"} after fee)`;
+      if (template === "PayPal") return `PayPal sale - ${symbol}${amount || "0"} gross (${symbol}${profit || "0"} after fee)`;
       return customDescription || "Other Revenue";
     }
 
