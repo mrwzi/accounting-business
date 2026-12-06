@@ -2,6 +2,18 @@
 
 A clean, self-hosted accounting workspace starter. It ships with no customer records, accounts, transaction history, logs, or secrets.
 
+## Screenshots
+
+These screenshots show the app using fictional demo data.
+
+| Overview | Wallets |
+| --- | --- |
+| ![Accounting overview](screenshots/overview.jpg) | ![Wallet balances](screenshots/wallets.jpg) |
+
+| Add income | Add expense |
+| --- | --- |
+| ![Add an income entry](screenshots/add-income.jpg) | ![Add an expense entry](screenshots/add-expense.jpg) |
+
 ## Start locally (Windows)
 
 The easiest option is to double-click **`Start-Accounting.bat`**. It checks the
