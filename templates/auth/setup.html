@@ -17,6 +17,8 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="username">Username</label>
         <input id="username" name="username" autocomplete="username" required autofocus>
+        <label for="business_name">Business name</label>
+        <input id="business_name" name="business_name" autocomplete="organization" minlength="2" maxlength="100" value="{{ request.form.get('business_name', '') }}" placeholder="Example: Northwind Studio" required>
         <label for="reporting_currency">Workspace currency</label>
         <select id="reporting_currency" name="reporting_currency"><option value="USD" selected>USD · US dollar</option><option value="TOMAN">Toman</option></select>
         <p class="field-help">This is the default for new entries. You can change it later in Settings.</p>

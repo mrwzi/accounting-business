@@ -11,9 +11,23 @@
 
 <div class="settings-grid">
   <section class="card settings-card">
+    <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">⌂</span><div><h2 class="h2">Business profile</h2><p class="muted">Use your business name on this workspace.</p></div></div>
+    <form method="post" class="settings-currency-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="profile">
+      <label for="business_name">Business name</label>
+      <div class="settings-currency-controls">
+        <input id="business_name" name="business_name" value="{{ g.business.name }}" minlength="2" maxlength="100" required>
+        <button class="btn primary" type="submit">Save name</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card settings-card">
     <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">◎</span><div><h2 class="h2">Workspace currency</h2><p class="muted">Choose the default currency for new income and expenses and for displayed totals.</p></div></div>
     <form method="post" class="settings-currency-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="currency">
       <label for="reporting_currency">Default currency</label>
       <div class="settings-currency-controls">
         <select id="reporting_currency" name="reporting_currency">
@@ -47,6 +61,17 @@
     <div class="settings-card-heading"><span class="settings-icon" aria-hidden="true">↓</span><div><h2 class="h2">Backup</h2><p class="muted">Keep a copy of your accounting records somewhere safe.</p></div></div>
     <p class="settings-note">Your backup contains this workspace’s accounting records. Download it regularly and store it somewhere private.</p>
     <a class="btn" href="{{ url_for('export_backup_db') }}">Download workspace backup</a>
+    <details style="margin-top:18px;">
+      <summary class="h2" style="cursor:pointer;">Restore a backup</summary>
+      <p class="settings-note">Restore replaces this workspace’s accounting records with the backup. It does not change your account or sign-in. Download a fresh backup first.</p>
+      <form method="post" enctype="multipart/form-data" class="form-grid" style="margin-top:12px;max-width:640px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="restore_backup">
+        <div class="field field-full"><label for="backup_file">Workspace backup file</label><input id="backup_file" name="backup_file" type="file" accept=".db,.sqlite,.sqlite3,application/octet-stream" required><div class="field-help">Use a backup downloaded from this app. Maximum file size: {{ restore_backup_limit_mb }} MB.</div></div>
+        <div class="field field-full"><label for="confirm_restore">Type RESTORE to confirm</label><input id="confirm_restore" name="confirm_restore" autocomplete="off" pattern="RESTORE" required></div>
+        <div class="field field-full"><button class="btn" type="submit">Restore workspace backup</button></div>
+      </form>
+    </details>
   </section>
 </div>
 {% endblock %}
