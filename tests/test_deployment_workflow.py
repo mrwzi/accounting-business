@@ -10,10 +10,19 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "prod
 class DeploymentWorkflowTests(unittest.TestCase):
     def test_main_image_publication_requires_its_own_opt_in(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        publish_job = workflow.split("  publish-image:\n", 1)[1].split("  check-latest-main:\n", 1)[0]
+        publish_job = workflow.split("  publish-image:\n", 1)[1].split("  prune-image-versions:\n", 1)[0]
         self.assertIn("github.event_name == 'push'", publish_job)
         self.assertIn("github.ref == 'refs/heads/main'", publish_job)
         self.assertIn("vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'", publish_job)
+
+    def test_published_images_have_bounded_registry_retention_before_deploy(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        retention = workflow.split("  prune-image-versions:\n", 1)[1].split("  check-latest-main:\n", 1)[0]
+        self.assertIn("needs: publish-image", retention)
+        self.assertIn("packages: write", retention)
+        self.assertIn("--keep-last 10", retention)
+        deployment = workflow.split("  check-latest-main:\n", 1)[1]
+        self.assertIn("needs: [publish-image, prune-image-versions]", deployment)
 
     def test_deploy_job_requires_explicit_production_enablement(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

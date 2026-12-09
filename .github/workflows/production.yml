@@ -86,10 +86,25 @@ jobs:
           push: true
           tags: ghcr.io/mrwzi/accounting-business:${{ github.sha }}
 
+  prune-image-versions:
+    name: Retain the 10 newest release images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'
+    needs: publish-image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Remove older tagged release images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/prune_ghcr_images.py --package-owner mrwzi --package-name accounting-business --keep-last 10
+
   check-latest-main:
     name: Confirm deployment is current
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: publish-image
+    needs: [publish-image, prune-image-versions]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
