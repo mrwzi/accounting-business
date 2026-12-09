@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+__pycache__
+*.py[cod]
+!accounting_core_recovered.pyc
+.env
+instance
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+logs
+screenshots
+tests

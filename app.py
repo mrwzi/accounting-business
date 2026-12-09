@@ -23,6 +23,7 @@ from uuid import uuid4
 import requests
 from flask import abort, after_this_request, flash, g, has_request_context, jsonify, request, send_file, session
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 PROJECT_DIR = Path(__file__).resolve().parent
 CORE_PATH = PROJECT_DIR / "accounting_core_recovered.pyc"
@@ -74,9 +75,34 @@ if not CORE_PATH.exists():
 _core = SourcelessFileLoader("accounting_recovered_core", str(CORE_PATH)).load_module()
 _core.app.jinja_env.globals["t"] = translate
 
+# Only trust forwarded headers when the service is deliberately placed behind
+# the single local Caddy proxy configured by the production deployment.
+if os.environ.get("TRUST_PROXY", "0") == "1":
+    _core.app.wsgi_app = ProxyFix(_core.app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
 # Local development works over HTTP; set COOKIE_SECURE=1 behind HTTPS in production.
 _core.app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1"
 _core.PUBLIC_ENDPOINTS.update({"setup", "signup"})
+
+
+def healthz():
+    """Minimal local health check; never exposes paths or workspace details."""
+    conn = None
+    try:
+        conn = _core.db.master_connect()
+        conn.execute("SELECT 1").fetchone()
+        return jsonify({"status": "ok"}), 200
+    except sqlite3.Error:
+        return jsonify({"status": "unavailable"}), 503
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+# The recovered core already has a lightweight health route. Replace only its
+# handler so deployment readiness also confirms the master SQLite database
+# can be queried without exposing database paths or tenant details.
+_core.app.view_functions["healthz"] = healthz
 
 
 def _safe_core_print(*args, **kwargs):

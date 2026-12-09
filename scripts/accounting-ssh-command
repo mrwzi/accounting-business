@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# This is the forced command attached to the deployment-only SSH key.
+command=${SSH_ORIGINAL_COMMAND:-}
+if [[ ! "$command" =~ ^deploy\ ghcr\.io/mrwzi/accounting-business:([0-9a-f]{40})$ ]]; then
+  echo "Only a pinned Accounting release can be deployed." >&2
+  exit 64
+fi
+
+exec /usr/bin/sudo -n /usr/local/sbin/accounting-deploy "${BASH_REMATCH[1]}"
