@@ -14,11 +14,13 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("github.event_name == 'push'", publish_job)
         self.assertIn("github.ref == 'refs/heads/main'", publish_job)
         self.assertIn("vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'", publish_job)
+        self.assertIn("environment: production", publish_job)
 
     def test_published_images_have_bounded_registry_retention_before_deploy(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         retention = workflow.split("  prune-image-versions:\n", 1)[1].split("  check-latest-main:\n", 1)[0]
         self.assertIn("needs: publish-image", retention)
+        self.assertIn("environment: production", retention)
         self.assertIn("contents: read", retention)
         self.assertIn("packages: write", retention)
         self.assertIn("--keep-last 10", retention)

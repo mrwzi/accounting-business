@@ -62,6 +62,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'
     needs: regression-tests
     runs-on: ubuntu-24.04
+    environment: production
     permissions:
       contents: read
       packages: write
@@ -91,6 +92,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'
     needs: publish-image
     runs-on: ubuntu-24.04
+    environment: production
     permissions:
       contents: read
       packages: write
