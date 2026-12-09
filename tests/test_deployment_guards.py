@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -48,6 +49,7 @@ class DeploymentGuardTests(unittest.TestCase):
         response = self.client.post("/setup", data={
             "csrf_token": token,
             "username": "deployment-owner",
+            "business_name": "Deployment Owner Books",
             "reporting_currency": "USD",
             "password": "OwnerDeploymentPassword-4920!",
             "confirm_password": "OwnerDeploymentPassword-4920!",
@@ -104,7 +106,7 @@ class DeploymentGuardTests(unittest.TestCase):
         self.assertEqual([product["name"] for product in tenant_products], ["Private-only service"])
         self.assertEqual(accounting_app.db.fetch_products(), [])
 
-    def test_public_signup_user_is_member_and_cannot_enter_an_unshared_workspace(self):
+    def test_public_signup_creates_an_independent_owner_workspace(self):
         workspace_token = self._csrf(self.client, "/businesses/new")
         created = self.client.post("/businesses/new", data={
             "csrf_token": workspace_token,
@@ -122,17 +124,62 @@ class DeploymentGuardTests(unittest.TestCase):
         response = member_client.post("/signup", data={
             "csrf_token": token,
             "username": "new-member",
+            "business_name": "New Member Books",
+            "reporting_currency": "USD",
             "password": "NewMemberAccountPassword-4920!",
             "confirm_password": "NewMemberAccountPassword-4920!",
         }, follow_redirects=True)
         self.assertEqual(response.status_code, 200)
         role = self._rows(
-            """SELECT bm.role FROM business_members bm JOIN users u ON u.id = bm.user_id
+            """SELECT bm.role, bm.business_id, b.name, b.database_path FROM business_members bm
+               JOIN businesses b ON b.id = bm.business_id JOIN users u ON u.id = bm.user_id
                WHERE u.username = ?""", ("new-member",)
         )
-        self.assertEqual([row["role"] for row in role], ["member"])
+        self.assertEqual([row["role"] for row in role], ["owner"])
+        self.assertEqual(role[0]["name"], "New Member Books")
+        self.assertNotEqual(int(role[0]["business_id"]), int(private_workspace))
+        new_ledger = Path(role[0]["database_path"])
+        self.assertTrue(new_ledger.is_file())
+        token = self._csrf(member_client, "/tools")
+        denied = member_client.post(
+            f"/businesses/{private_workspace}/select",
+            data={"csrf_token": token},
+        )
+        self.assertEqual(denied.status_code, 404)
         self.assertIsNone(accounting_app._business_for_user("new-member", private_workspace))
-        self.assertEqual(member_client.get("/tools").status_code, 403)
+        self.assertEqual(member_client.get("/tools").status_code, 200)
+
+    def test_first_admin_setup_is_atomic_under_parallel_requests(self):
+        conn = accounting_app.db.master_connect()
+        try:
+            conn.execute("DELETE FROM business_members")
+            conn.execute("DELETE FROM businesses")
+            conn.execute("DELETE FROM users")
+            conn.commit()
+        finally:
+            conn.close()
+
+        clients = [accounting_app.app.test_client(), accounting_app.app.test_client()]
+        tokens = [self._csrf(client, "/setup") for client in clients]
+
+        def submit(index):
+            return clients[index].post("/setup", data={
+                "csrf_token": tokens[index],
+                "username": f"first-owner-{index}",
+                "business_name": f"First Business {index}",
+                "reporting_currency": "USD",
+                "password": f"FirstAdminPassword-{index}-4920!",
+                "confirm_password": f"FirstAdminPassword-{index}-4920!",
+            })
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(executor.map(submit, range(2)))
+        self.assertTrue(all(response.status_code in {302, 400} for response in responses))
+        users = self._rows("SELECT username, is_owner FROM users")
+        self.assertEqual(len(users), 1)
+        self.assertEqual(sum(int(row["is_owner"]) for row in users), 1)
+        roles = self._rows("SELECT role FROM business_members")
+        self.assertEqual([row["role"] for row in roles], ["owner"])
 
 
 if __name__ == "__main__":

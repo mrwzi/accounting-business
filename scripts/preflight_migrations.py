@@ -14,7 +14,7 @@ def _check(path: Path):
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         if not integrity or integrity[0] != "ok":
             raise RuntimeError(f"SQLite integrity check failed for {path}.")
-        foreign_keys = conn.execute("PRAGMA foreign_key_check").fetchall()
+        foreign_keys = conn.execute("PRAGMA foreign_key_check").fetchone()
         if foreign_keys:
             raise RuntimeError(f"Foreign key check failed for {path}.")
 

@@ -524,6 +524,28 @@ def _password_error(password, confirmation):
     if len(password or "") < 12: return "Use a password with at least 12 characters."
     return None if password == confirmation else "Passwords do not match."
 
+
+def _create_first_owner(username, password):
+    """Atomically claim first-run setup so parallel requests cannot create owners."""
+    conn = _auth_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            conn.rollback()
+            return False
+        conn.execute(
+            "INSERT INTO users (username, password_hash, is_owner, created_at) VALUES (?, ?, 1, datetime('now'))",
+            (username, generate_password_hash(password)),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+
 def _sign_in(username):
     session.clear()
     session.update(logged_in=True, user=username, security_ok=True, session_version=_core._current_session_version(username))
@@ -543,11 +565,8 @@ def setup():
         if not 2 <= len(business_name) <= 100: error = "Enter a business name between 2 and 100 characters."
         if reporting_currency not in {"USD", "TOMAN"}: error = "Choose USD or Toman as the default currency."
         if not error:
-            conn = _auth_db()
-            try:
-                conn.execute("INSERT INTO users (username, password_hash, is_owner, created_at) VALUES (?, ?, 1, datetime('now'))", (username, generate_password_hash(password)))
-                conn.commit()
-            finally: conn.close()
+            if not _create_first_owner(username, password):
+                return _core.redirect(_core.url_for("login"))
             _ensure_owner_membership(username)
             conn = _master_db()
             try:
@@ -587,21 +606,20 @@ def signup():
     error = None
     if request.method == "POST":
         username, password = _username(request.form.get("username")), request.form.get("password", "")
+        business_name = " ".join((request.form.get("business_name") or "").split())
+        reporting_currency = (request.form.get("reporting_currency") or "USD").upper()
         error = _password_error(password, request.form.get("confirm_password", ""))
         if not username: error = "Choose a username using 3–32 letters, numbers, dots, underscores, or hyphens."
+        if not 2 <= len(business_name) <= 100: error = "Enter a business name between 2 and 100 characters."
+        if reporting_currency not in {"USD", "TOMAN"}: error = "Choose USD or Toman as the workspace currency."
         if not error:
-            conn = _auth_db()
             try:
-                conn.execute("INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, datetime('now'))", (username, generate_password_hash(password)))
-                conn.commit()
-            except Exception: error = "That username is already in use."
-            finally: conn.close()
+                business_id = _register_public_business(username, password, business_name, reporting_currency)
+            except (ValueError, sqlite3.IntegrityError):
+                error = "That username is already in use, or the workspace could not be created."
             if not error:
-                # Enabled sign-ups join the existing shared workspace as a
-                # member; without this link the next request clears their new
-                # session because they have no business membership.
-                _ensure_legacy_membership(username, "member")
                 _sign_in(username)
+                session["business_id"] = business_id
                 return _core.redirect(_core.url_for("dashboard"))
     return _core.render_template("auth/signup.html", error=error, disabled=False)
 
@@ -641,6 +659,61 @@ def create_business(name: str, reporting_currency: str = "USD"):
     finally:
         _core.db.reset_active_database(token)
     return business_id
+
+
+def _register_public_business(username: str, password: str, name: str, reporting_currency: str):
+    """Create an isolated ledger and owner membership for one public signup."""
+    name = " ".join((name or "").split())
+    reporting_currency = (reporting_currency or "").upper()
+    if not 2 <= len(name) <= 100:
+        raise ValueError("Enter a business name between 2 and 100 characters.")
+    if reporting_currency not in {"USD", "TOMAN"}:
+        raise ValueError("Choose USD or Toman as the workspace currency.")
+
+    BUSINESS_DB_DIR.mkdir(parents=True, exist_ok=True)
+    ledger_file = BUSINESS_DB_DIR / f"{uuid4().hex}.db"
+    token = _core.db.set_active_database(ledger_file)
+    try:
+        _core.db.init_db()
+    except Exception:
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{ledger_file}{suffix}").unlink(missing_ok=True)
+        raise
+    finally:
+        _core.db.reset_active_database(token)
+
+    try:
+        relative_path = str(ledger_file.relative_to(PROJECT_DIR))
+    except ValueError:
+        relative_path = str(ledger_file)
+
+    conn = _auth_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT INTO users (username, password_hash, is_owner, created_at) VALUES (?, ?, 0, datetime('now'))",
+            (username, generate_password_hash(password)),
+        )
+        cur = conn.execute(
+            "INSERT INTO businesses (name, database_path, reporting_currency, native_currency, active, created_at) VALUES (?, ?, ?, ?, 1, datetime('now'))",
+            (name, relative_path, reporting_currency, reporting_currency),
+        )
+        business_id = int(cur.lastrowid)
+        user_id = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()["id"]
+        conn.execute(
+            "INSERT INTO business_members (business_id, user_id, role, created_at) VALUES (?, ?, 'owner', datetime('now'))",
+            (business_id, user_id),
+        )
+        conn.commit()
+        return business_id
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{ledger_file}{suffix}").unlink(missing_ok=True)
+        raise
+    finally:
+        conn.close()
 
 
 def new_business():
@@ -1171,7 +1244,7 @@ def _restore_ledger_backup(path: Path):
                 f'SELECT {quoted_columns} FROM restore_source."{table}"'
             )
             counts[table] = conn.execute(f'SELECT COUNT(*) FROM main."{table}"').fetchone()[0]
-        integrity_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+        integrity_errors = conn.execute("PRAGMA foreign_key_check").fetchone()
         if integrity_errors:
             raise ValueError("The backup contains broken account links and could not be restored.")
         # Keep the restore event in the same transaction as the data swap so

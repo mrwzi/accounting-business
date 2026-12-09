@@ -1,0 +1,35 @@
+"""Keep production deployment disabled until an operator enables its gate."""
+
+import unittest
+from pathlib import Path
+
+
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "production.yml"
+
+
+class DeploymentWorkflowTests(unittest.TestCase):
+    def test_deploy_job_requires_explicit_production_enablement(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        deploy_job = workflow.split("  deploy:\n", 1)[1]
+        self.assertIn("github.event_name == 'push'", deploy_job)
+        self.assertIn("github.ref == 'refs/heads/main'", deploy_job)
+        self.assertIn("needs.check-latest-main.outputs.is_latest == 'true'", deploy_job)
+        self.assertIn("vars.PRODUCTION_DEPLOY_ENABLED == 'true'", deploy_job)
+        self.assertIn("DEPLOY_HOST", deploy_job)
+        self.assertIn("DEPLOY_SSH_KEY", deploy_job)
+        self.assertIn("DEPLOY_KNOWN_HOSTS", deploy_job)
+
+    def test_database_data_and_secrets_are_excluded_from_git_and_images(self):
+        root = WORKFLOW.parents[2]
+        gitignore = (root / ".gitignore").read_text(encoding="utf-8")
+        dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
+        service = (root / "deployment" / "accounting.service").read_text(encoding="utf-8")
+        for pattern in (".env", "instance/", "*.db", "*.sqlite", "*.sqlite3"):
+            self.assertIn(pattern, gitignore)
+        for pattern in (".env", "instance", "*.db", "*.sqlite", "*.sqlite3"):
+            self.assertIn(pattern, dockerignore)
+        self.assertIn("/var/lib/accounting:/var/lib/accounting", service)
+
+
+if __name__ == "__main__":
+    unittest.main()

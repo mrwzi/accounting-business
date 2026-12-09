@@ -6,12 +6,17 @@ readonly APP_IMAGE="ghcr.io/mrwzi/accounting-business"
 readonly DATA_ROOT="/var/lib/accounting"
 readonly BACKUP_ROOT="/var/backups/accounting"
 readonly ENV_FILE="/etc/accounting/accounting.env"
+readonly PLATFORM_FILE="/etc/accounting/platform.env"
 readonly IMAGE_FILE="/etc/accounting/image.env"
 readonly BACKUP_TOOL="/usr/local/lib/accounting/backup_databases.py"
 readonly LOCK_FILE="/run/lock/accounting-production-deploy.lock"
 was_active=0
 deployment_complete=0
+live_migration_started=0
+live_migration_complete=0
+restart_safe=1
 old_image=""
+snapshot=""
 
 sha=${1:-}
 if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
@@ -44,6 +49,21 @@ set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
+if [[ ! -r "$PLATFORM_FILE" ]]; then
+  echo "Missing root-owned platform settings file." >&2
+  exit 78
+fi
+set -a
+# shellcheck disable=SC1090
+. "$PLATFORM_FILE"
+set +a
+ACCOUNTING_VOLUME_SUFFIX=${ACCOUNTING_VOLUME_SUFFIX:-}
+ACCOUNTING_RO_VOLUME_SUFFIX=${ACCOUNTING_RO_VOLUME_SUFFIX:-}
+if [[ "$ACCOUNTING_VOLUME_SUFFIX" != "" && "$ACCOUNTING_VOLUME_SUFFIX" != ":Z" ]] \
+   || [[ "$ACCOUNTING_RO_VOLUME_SUFFIX" != "" && "$ACCOUNTING_RO_VOLUME_SUFFIX" != ",Z" ]]; then
+  echo "Invalid bind-mount label configuration." >&2
+  exit 78
+fi
 
 for db_path in "${ACCOUNTING_MASTER_DB_PATH:-}" "${ACCOUNTING_BUSINESS_DB_DIR:-}"; do
   if [[ -z "$db_path" || "$db_path" != "$DATA_ROOT"* ]]; then
@@ -84,7 +104,18 @@ cleanup() {
   rm -f "$auth_file"
   if [[ -n "$manifest_copy" ]]; then rm -f "$manifest_copy"; fi
   if [[ -n "$preflight_dir" ]]; then rm -rf "$preflight_dir"; fi
-  if (( was_active && ! deployment_complete )); then
+  if (( live_migration_started && ! live_migration_complete )); then
+    echo "Live migration did not complete; restoring the verified pre-update database snapshot." >&2
+    if [[ -n "$snapshot" ]] && ACCOUNTING_DATA_ROOT="$DATA_ROOT" \
+       /usr/bin/python3 "$BACKUP_TOOL" --restore-from "$snapshot"; then
+      restart_safe=1
+      echo "Database recovery completed from ${snapshot}." >&2
+    else
+      restart_safe=0
+      echo "Database recovery failed. The service remains stopped; the pre-update snapshot is retained at ${snapshot}." >&2
+    fi
+  fi
+  if (( was_active && ! deployment_complete && restart_safe )); then
     if [[ -n "$old_image" ]]; then
       local current_image=""
       if [[ -r "$IMAGE_FILE" ]]; then
@@ -131,6 +162,11 @@ if ! ACCOUNTING_DATA_ROOT="$DATA_ROOT" \
   if (( was_active )); then /usr/bin/systemctl start accounting.service || true; fi
   exit 70
 fi
+if ! /usr/bin/python3 "$BACKUP_TOOL" --prune-backups --backup-root "$BACKUP_ROOT" --keep-last 10 --max-age-days 30; then
+  echo "Backup retention cleanup failed; the new release was not applied." >&2
+  if (( was_active )); then /usr/bin/systemctl start accounting.service || true; fi
+  exit 70
+fi
 
 if ! /usr/bin/podman pull --authfile "$auth_file" "$image"; then
   echo "Release image could not be pulled; restoring the previous service." >&2
@@ -138,7 +174,7 @@ if ! /usr/bin/podman pull --authfile "$auth_file" "$image"; then
   exit 69
 fi
 
-preflight_dir="/run/accounting-preflight-${sha}-$$"
+preflight_dir="/var/tmp/accounting-preflight-${sha}-$$"
 manifest_copy=$(/usr/bin/mktemp /run/accounting-manifest.XXXXXX)
 cp "$snapshot/manifest.json" "$manifest_copy"
 chmod 644 "$manifest_copy"
@@ -157,11 +193,11 @@ chmod 755 "$preflight_dir"
 run_migrations() {
   local mount_dir=$1
   /usr/bin/podman run --rm --network=none --read-only --user 10001:10001 \
-    --memory=640m --cpus=1 --pids-limit=128 \
+    --memory=384m --cpus=1 --pids-limit=128 \
     --cap-drop=all --security-opt=no-new-privileges \
     --tmpfs /tmp:rw,noexec,nosuid,size=32m \
-    --volume "${mount_dir}:${DATA_ROOT}:Z" \
-    --volume "${manifest_copy}:/run/accounting-manifest.json:ro,Z" \
+    --volume "${mount_dir}:${DATA_ROOT}${ACCOUNTING_VOLUME_SUFFIX}" \
+    --volume "${manifest_copy}:/run/accounting-manifest.json:ro${ACCOUNTING_RO_VOLUME_SUFFIX}" \
     --env "ACCOUNTING_MASTER_DB_PATH=${ACCOUNTING_MASTER_DB_PATH}" \
     --env "ACCOUNTING_BUSINESS_DB_DIR=${ACCOUNTING_BUSINESS_DB_DIR}" \
     --env "ACCOUNTING_PROJECT_DIR=/app" \
@@ -178,13 +214,16 @@ if ! run_migrations "$preflight_dir"; then
 fi
 
 # Migrations are run on the live database only after a backup and a successful
-# run against an isolated copy. They must remain additive and row-preserving.
+# run against a disk-backed isolated copy. If migration fails, the EXIT handler
+# restores the snapshot before it permits the previous app to restart.
+live_migration_started=1
+restart_safe=0
 if ! run_migrations "$DATA_ROOT"; then
-  echo "Live migration failed. The pre-update backup is retained at ${snapshot}." >&2
-  echo "Restarting the previous code without restoring over any database." >&2
-  if [[ -n "$old_image" ]]; then /usr/bin/systemctl start accounting.service || true; fi
+  echo "Live migration failed. Recovery will use the pre-update backup at ${snapshot}." >&2
   exit 70
 fi
+live_migration_complete=1
+restart_safe=1
 
 write_image_config "$image"
 

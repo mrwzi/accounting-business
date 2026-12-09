@@ -13,14 +13,10 @@ case "$arch" in
   *) echo "Unsupported architecture: $arch (expected x86_64 or aarch64)." >&2; exit 1 ;;
 esac
 
-if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
-os_major=${VERSION_ID%%.*}
-if [[ "${ID:-}" != "ol" || ( "$os_major" != "9" && "$os_major" != "10" ) ]]; then
-  echo "This bootstrap supports Oracle Linux 9 and 10. Found ${PRETTY_NAME:-unknown}." >&2
-  exit 1
-fi
-
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo_root/scripts/platform-support.sh"
+accounting_detect_platform
+arch=$(uname -m)
 
 # Never change permissions on an existing data directory during bootstrap.
 # Any existing content needs an explicit, backed-up one-time migration.
@@ -30,11 +26,27 @@ if [[ -d /var/lib/accounting ]] && find /var/lib/accounting -mindepth 1 -print -
   exit 1
 fi
 
-dnf install -y podman python3 curl tar util-linux openssl openssh-server dnf-plugins-core
-curl --fail --silent --show-error --location \
-  https://dl.cloudsmith.io/public/caddy/stable/rpm/caddy.repo \
-  --output /etc/yum.repos.d/caddy.repo
-dnf install -y caddy
+if [[ "$ACCOUNTING_OS_FAMILY" == "oracle" ]]; then
+  dnf install -y podman python3 curl tar util-linux openssl openssh-server dnf-plugins-core sudo
+  curl --fail --silent --show-error --location \
+    https://dl.cloudsmith.io/public/caddy/stable/rpm/caddy.repo \
+    --output /etc/yum.repos.d/caddy.repo
+  dnf install -y caddy
+else
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    ca-certificates curl gnupg podman python3 tar util-linux openssl openssh-server sudo
+  install -d -m 0755 /usr/share/keyrings
+  curl --fail --silent --show-error --location \
+    https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
+    | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl --fail --silent --show-error --location \
+    https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
+    -o /etc/apt/sources.list.d/caddy-stable.list
+  chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y caddy
+fi
 
 getent group 10001 >/dev/null || groupadd --system --gid 10001 accounting-app
 id accounting-deploy >/dev/null 2>&1 || useradd --create-home --shell /bin/bash accounting-deploy
@@ -61,6 +73,19 @@ EOF
   chmod 600 /etc/accounting/accounting.env
   chown root:root /etc/accounting/accounting.env
 fi
+
+data_volume_suffix=""
+readonly_volume_suffix=""
+if [[ -r /sys/fs/selinux/enforce ]] && [[ "$(cat /sys/fs/selinux/enforce)" == "1" ]]; then
+  data_volume_suffix=":Z"
+  readonly_volume_suffix=",Z"
+fi
+cat > /etc/accounting/platform.env <<EOF
+ACCOUNTING_VOLUME_SUFFIX=${data_volume_suffix}
+ACCOUNTING_RO_VOLUME_SUFFIX=${readonly_volume_suffix}
+EOF
+chmod 600 /etc/accounting/platform.env
+chown root:root /etc/accounting/platform.env
 
 install -m 0644 "$repo_root/deployment/accounting.service" /etc/systemd/system/accounting.service
 install -m 0755 "$repo_root/scripts/accounting-deploy" /usr/local/sbin/accounting-deploy
@@ -97,14 +122,14 @@ cat > /etc/systemd/system/caddy.service.d/accounting.conf <<'EOF'
 EnvironmentFile=-/etc/accounting/caddy.env
 EOF
 
-systemctl enable --now sshd
+systemctl enable --now "$ACCOUNTING_SSH_SERVICE"
 systemctl daemon-reload
 
 echo
-echo "Bootstrap complete on ${arch}. No application was deployed or started."
+echo "Bootstrap complete on ${ID} ${VERSION_ID} (${ACCOUNTING_ARCH}). No application was deployed or started."
 echo "Persistent databases: /var/lib/accounting"
 echo "Private deployment key (copy to GitHub production secret DEPLOY_SSH_KEY):"
 echo "  sudo cat /etc/accounting/github_deploy_ed25519"
 echo "Deployment SSH user: accounting-deploy"
-echo "Next: add GitHub production secrets, configure a DNS name and Caddy HTTPS, and allow ports 80/443 through the Oracle VCN and host firewall."
+echo "Next: add GitHub production secrets, configure a DNS name and Caddy HTTPS, and allow ports 80/443 through the cloud network and host firewall."
 echo "The deployment key accepts only the forced release command; no interactive shell or forwarding is permitted."

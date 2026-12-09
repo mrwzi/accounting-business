@@ -111,7 +111,7 @@ jobs:
 
   deploy:
     name: Deploy to Oracle Always Free
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check-latest-main.outputs.is_latest == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check-latest-main.outputs.is_latest == 'true' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
     needs: check-latest-main
     runs-on: ubuntu-24.04
     environment: production
