@@ -82,6 +82,9 @@ if os.environ.get("TRUST_PROXY", "0") == "1":
 
 # Local development works over HTTP; set COOKIE_SECURE=1 behind HTTPS in production.
 _core.app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1"
+BACKUP_UPLOAD_MAX_BYTES = 32 * 1024 * 1024
+# Leave room for multipart form fields around a backup at the advertised limit.
+_core.app.config["MAX_CONTENT_LENGTH"] = BACKUP_UPLOAD_MAX_BYTES + 1024 * 1024
 _core.PUBLIC_ENDPOINTS.update({"setup", "signup"})
 
 
@@ -142,6 +145,11 @@ def _configure_core_options():
 
     """Expose new methods/templates to every recovered-core form and filter."""
     _core.PAYMENT_METHODS = set(PAYMENT_METHOD_OPTIONS)
+    # Keep the simple wallet preset disjoint from processor accounts that the
+    # database migration creates for e-Transfer, Crypto, Stripe, and PayPal.
+    # A payment rail must feed exactly one account or its balance is counted
+    # more than once.
+    _core.WALLET_PAYMENT_METHODS = ["Card", "Other"]
     _core.SUPPORTED_FX_CURRENCIES = {"USD", "CAD", "TOMAN"}
     _core.REVENUE_TEMPLATES.update({
         "stripe_sale": {"label": "Stripe Sale", "category": "Stripe Sale"},
@@ -243,15 +251,14 @@ def _business_products():
     }
 
 
-def _seed_legacy_products():
+def _initialize_legacy_database():
     token = _core.db.set_active_database(None)
     try:
         _core.db.init_db()
-        if not _core.db.fetch_products(include_archived=True):
-            for item in _core.PRODUCTS.values():
-                _core.db.add_product(item.get("label") or item.get("category") or "Untitled product")
     finally:
         _core.db.reset_active_database(token)
+
+
 def _refresh_live_catalog():
     # Products are tenant data; never use another business's catalogue.
     if session.get("logged_in") and getattr(g, "business", None):
@@ -530,8 +537,10 @@ def setup():
     if request.method == "POST":
         username, password = _username(request.form.get("username")), request.form.get("password", "")
         reporting_currency = (request.form.get("reporting_currency") or "USD").upper()
+        business_name = " ".join((request.form.get("business_name") or "").split())
         error = _password_error(password, request.form.get("confirm_password", ""))
         if not username: error = "Choose a username using 3–32 letters, numbers, dots, underscores, or hyphens."
+        if not 2 <= len(business_name) <= 100: error = "Enter a business name between 2 and 100 characters."
         if reporting_currency not in {"USD", "TOMAN"}: error = "Choose USD or Toman as the default currency."
         if not error:
             conn = _auth_db()
@@ -542,7 +551,7 @@ def setup():
             _ensure_owner_membership(username)
             conn = _master_db()
             try:
-                conn.execute("UPDATE businesses SET native_currency = ? WHERE database_path = ''", (reporting_currency,))
+                conn.execute("UPDATE businesses SET name = ?, native_currency = ? WHERE database_path = ''", (business_name, reporting_currency))
                 conn.commit()
             finally:
                 conn.close()
@@ -726,13 +735,32 @@ def tools():
     if not _is_owner():
         abort(403)
     if request.method == "POST":
-        reporting_currency = (request.form.get("reporting_currency") or "").upper()
-        if reporting_currency not in {"USD", "TOMAN"}:
+        action = (request.form.get("action") or "currency").strip()
+        if action == "profile":
+            business_name = " ".join((request.form.get("business_name") or "").split())
+            if not 2 <= len(business_name) <= 100:
+                flash("Enter a business name between 2 and 100 characters.", "error")
+                return _core.redirect(_core.url_for("tools"))
+            conn = _master_db()
+            try:
+                conn.execute("UPDATE businesses SET name = ? WHERE id = ?", (business_name, int(g.business["id"])))
+                conn.commit()
+            finally:
+                conn.close()
+            g.business["name"] = business_name
+            flash("Business name saved.", "success")
+        elif action == "currency":
+            reporting_currency = (request.form.get("reporting_currency") or "").upper()
+            if reporting_currency not in {"USD", "TOMAN"}:
+                abort(400)
+            _set_business_native_currency(reporting_currency)
+            flash(f"Default currency set to {reporting_currency}. Existing entries were not changed.", "success")
+        elif action == "restore_backup":
+            return restore_business_backup()
+        else:
             abort(400)
-        _set_business_native_currency(reporting_currency)
-        flash(f"Default currency set to {reporting_currency}. Existing entries were not changed.", "success")
         return _core.redirect(_core.url_for("tools"))
-    return _core.render_template("tools.html", partners=_core.config.PARTNERS)
+    return _core.render_template("tools.html", partners=_core.config.PARTNERS, restore_backup_limit_mb=32)
 def partner_settings():
     if not _is_owner():
         abort(403)
@@ -811,7 +839,7 @@ _init_business_registry()
 _core.app.before_request(_select_business_ledger)
 _core.app.before_request(_apply_persian_currency_default)
 _core.app.teardown_request(_clear_business_ledger)
-_seed_legacy_products()
+_initialize_legacy_database()
 _configure_core_options()
 
 _core_compute_amount_usd_and_fx = _core.compute_amount_usd_and_fx
@@ -1049,6 +1077,153 @@ def export_business_backup():
             pass
         return response
     return send_file(handle.name, as_attachment=True, download_name="business-accounting-backup.db", mimetype="application/x-sqlite3")
+
+
+_RESTORE_TABLES = (
+    "accounts", "products", "recurring_expenses", "revenue", "expenses",
+    "adjustments", "payments", "account_movements", "audit_log",
+)
+_RESTORE_DELETE_ORDER = (
+    "account_movements", "expenses", "revenue", "payments", "adjustments",
+    "recurring_expenses", "products", "accounts", "audit_log",
+)
+
+
+def _validate_ledger_backup(path: Path):
+    """Validate an app backup without allowing auth/tenant databases through."""
+    try:
+        source = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            result = source.execute("PRAGMA quick_check").fetchone()
+            if not result or result[0] != "ok":
+                raise ValueError("The backup database failed its integrity check.")
+            tables = {
+                row[0] for row in source.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+            forbidden = tables & {"users", "businesses", "business_members", "login_attempts"}
+            if forbidden:
+                raise ValueError("This file contains account or workspace access data; choose a workspace backup instead.")
+            missing = set(_RESTORE_TABLES) - tables
+            if missing:
+                raise ValueError("This backup is incomplete or from an unsupported version. Download a fresh backup from Settings.")
+            return True
+        finally:
+            source.close()
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("This file is not a valid Accounting workspace backup.") from exc
+
+
+def _restore_ledger_backup(path: Path):
+    """Replace the active workspace's ledger tables in one SQLite transaction.
+
+    The user and workspace registry stays in the master database. If this is
+    the legacy single-workspace database, those registry tables still remain
+    untouched while only ledger data tables are restored.
+    """
+    _validate_ledger_backup(path)
+    _core.db.init_db()
+    target_path = _core.db.active_database_path()
+    conn = sqlite3.connect(target_path, timeout=30)
+    try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("ATTACH DATABASE ? AS restore_source", (str(path),))
+        source_tables = {
+            row[0] for row in conn.execute(
+                "SELECT name FROM restore_source.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        table_columns = {}
+        for table in _RESTORE_TABLES:
+            target_cols = conn.execute(f'PRAGMA main.table_info("{table}")').fetchall()
+            source_cols = conn.execute(f'PRAGMA restore_source.table_info("{table}")').fetchall()
+            target_names = [row[1] for row in target_cols]
+            source_names = [row[1] for row in source_cols]
+            target_required = {
+                row[1] for row in target_cols
+                if row[3] and row[4] is None and row[5] == 0
+            }
+            target_primary_keys = {row[1] for row in target_cols if row[5]}
+            if (not target_cols or table not in source_tables
+                    or not target_required.issubset(source_names)
+                    or not target_primary_keys.issubset(source_names)):
+                raise ValueError(f"The backup's {table} table does not match this app version.")
+            shared = [name for name in target_names if name in set(source_names)]
+            table_columns[table] = shared
+
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DROP TRIGGER IF EXISTS main.trg_audit_log_no_update")
+        conn.execute("DROP TRIGGER IF EXISTS main.trg_audit_log_no_delete")
+        for table in _RESTORE_DELETE_ORDER:
+            conn.execute(f'DELETE FROM main."{table}"')
+
+        counts = {}
+        insert_order = (
+            "accounts", "products", "recurring_expenses", "revenue", "expenses",
+            "adjustments", "payments", "account_movements", "audit_log",
+        )
+        for table in insert_order:
+            columns = table_columns[table]
+            quoted_columns = ", ".join('"' + name.replace('"', '""') + '"' for name in columns)
+            conn.execute(
+                f'INSERT INTO main."{table}" ({quoted_columns}) '
+                f'SELECT {quoted_columns} FROM restore_source."{table}"'
+            )
+            counts[table] = conn.execute(f'SELECT COUNT(*) FROM main."{table}"').fetchone()[0]
+        integrity_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if integrity_errors:
+            raise ValueError("The backup contains broken account links and could not be restored.")
+        # Keep the restore event in the same transaction as the data swap so
+        # a failed audit write cannot leave a restored ledger reported as an
+        # unsuccessful operation.
+        conn.execute(
+            "INSERT INTO main.audit_log(table_name, record_id, event_type, actor, event_at, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+            ("backup", 0, "restore", _actor(), _core.db._now_utc_iso(), json.dumps({"restored_tables": counts}, sort_keys=True)),
+        )
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        try:
+            conn.execute("DETACH DATABASE restore_source")
+        except sqlite3.Error:
+            pass
+        conn.close()
+
+    # Recreate schema triggers/migrations. Workspace identity and access rows
+    # were never copied.
+    _core.db.init_db()
+    return counts
+
+
+def restore_business_backup():
+    if not _is_owner():
+        abort(403)
+    if request.form.get("confirm_restore") != "RESTORE":
+        flash("Type RESTORE exactly to confirm the replacement.", "error")
+        return _core.redirect(_core.url_for("tools"))
+    uploaded = request.files.get("backup_file")
+    if not uploaded or not uploaded.filename:
+        flash("Choose a workspace backup file first.", "error")
+        return _core.redirect(_core.url_for("tools"))
+    handle = tempfile.NamedTemporaryFile(prefix="accounting-restore-", suffix=".db", delete=False)
+    temp_path = Path(handle.name)
+    handle.close()
+    try:
+        uploaded.save(temp_path)
+        if temp_path.stat().st_size > BACKUP_UPLOAD_MAX_BYTES:
+            raise ValueError("The backup is larger than 32 MB.")
+        counts = _restore_ledger_backup(temp_path)
+        flash("Workspace backup restored. Your account and sign-in were kept.", "success")
+        _core.app.logger.info("Workspace backup restored by %s (%s)", _actor(), counts)
+    except (ValueError, sqlite3.DatabaseError, OSError) as exc:
+        flash(str(exc) or "The backup could not be restored.", "error")
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return _core.redirect(_core.url_for("tools"))
 
 @_core.app.post("/api/integrations/confirmed-payment")
 def ingest_confirmed_payment():
