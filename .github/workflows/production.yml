@@ -59,7 +59,7 @@ jobs:
 
   publish-image:
     name: Publish tested multi-architecture image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'
     needs: regression-tests
     runs-on: ubuntu-24.04
     permissions:

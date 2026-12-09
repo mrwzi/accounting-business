@@ -8,6 +8,13 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "prod
 
 
 class DeploymentWorkflowTests(unittest.TestCase):
+    def test_main_image_publication_requires_its_own_opt_in(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        publish_job = workflow.split("  publish-image:\n", 1)[1].split("  check-latest-main:\n", 1)[0]
+        self.assertIn("github.event_name == 'push'", publish_job)
+        self.assertIn("github.ref == 'refs/heads/main'", publish_job)
+        self.assertIn("vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'", publish_job)
+
     def test_deploy_job_requires_explicit_production_enablement(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         deploy_job = workflow.split("  deploy:\n", 1)[1]
