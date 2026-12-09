@@ -19,6 +19,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         retention = workflow.split("  prune-image-versions:\n", 1)[1].split("  check-latest-main:\n", 1)[0]
         self.assertIn("needs: publish-image", retention)
+        self.assertIn("contents: read", retention)
         self.assertIn("packages: write", retention)
         self.assertIn("--keep-last 10", retention)
         deployment = workflow.split("  check-latest-main:\n", 1)[1]
