@@ -3,8 +3,12 @@ set -euo pipefail
 
 # This is the forced command attached to the deployment-only SSH key.
 command=${SSH_ORIGINAL_COMMAND:-}
+if [[ "$command" == "verify" ]]; then
+  echo "Accounting deployment SSH authentication is valid."
+  exit 0
+fi
 if [[ ! "$command" =~ ^deploy\ ghcr\.io/mrwzi/accounting-business:([0-9a-f]{40})$ ]]; then
-  echo "Only a pinned Accounting release can be deployed." >&2
+  echo "Only the read-only verify command or a pinned Accounting release can be requested." >&2
   exit 64
 fi
 
