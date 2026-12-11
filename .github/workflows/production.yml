@@ -4,6 +4,17 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Choose a guarded production action"
+        required: true
+        type: choice
+        options:
+          - publish
+          - verify_ssh
+          - deploy
+        default: publish
 
 permissions:
   contents: read
@@ -59,7 +70,13 @@ jobs:
 
   publish-image:
     name: Publish tested multi-architecture image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true' &&
+      (
+        github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && inputs.operation == 'publish')
+      )
     needs: regression-tests
     runs-on: ubuntu-24.04
     environment: production
@@ -72,7 +89,7 @@ jobs:
       - name: Enable multi-architecture builds
         uses: docker/setup-qemu-action@49b3bc8e6bdd4a60e6116a5414239cba5943d3cf # v3.2.0
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435e8 # v3.2.0
       - name: Sign in to GitHub Container Registry
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
         with:
@@ -89,7 +106,13 @@ jobs:
 
   prune-image-versions:
     name: Retain the 10 newest release images
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true' &&
+      (
+        github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && inputs.operation == 'publish')
+      )
     needs: publish-image
     runs-on: ubuntu-24.04
     environment: production
@@ -105,8 +128,17 @@ jobs:
         run: python3 scripts/prune_ghcr_images.py --package-owner mrwzi --package-name accounting-business --keep-last 10
 
   check-latest-main:
-    name: Confirm deployment is current
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Verify release image and current main
+    if: >-
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      (
+        github.event_name == 'push' ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.operation == 'publish' || inputs.operation == 'deploy')
+        )
+      )
     needs: [publish-image, prune-image-versions]
     runs-on: ubuntu-24.04
     permissions:
@@ -116,9 +148,23 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Verify publication completed or image is already public
+        env:
+          OPERATION: ${{ inputs.operation }}
+          PUBLISH_RESULT: ${{ needs.publish-image.result }}
+          PRUNE_RESULT: ${{ needs.prune-image-versions.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "push" || "$OPERATION" == "publish" ]]; then
+            [[ "$PUBLISH_RESULT" == "success" ]] || { echo "Image publication did not succeed." >&2; exit 1; }
+            [[ "$PRUNE_RESULT" == "success" ]] || { echo "Image retention did not succeed." >&2; exit 1; }
+          else
+            docker manifest inspect "ghcr.io/mrwzi/accounting-business:$GITHUB_SHA" >/dev/null
+          fi
       - name: Compare with current main
         id: latest
         run: |
+          set -euo pipefail
           latest=$(git ls-remote origin refs/heads/main | awk 'NR == 1 { print $1 }')
           if [[ "$latest" == "$GITHUB_SHA" ]]; then
             echo "is_latest=true" >> "$GITHUB_OUTPUT"
@@ -127,9 +173,55 @@ jobs:
             echo "A newer main commit exists; this deployment will be skipped."
           fi
 
+  verify-deployment-access:
+    name: Verify restricted deployment SSH access
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.operation == 'verify_ssh'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Connect using the restricted production SSH key
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Set the production DEPLOY_HOST secret}"
+          : "${DEPLOY_USER:?Set the production DEPLOY_USER secret}"
+          : "${DEPLOY_SSH_KEY:?Set the production DEPLOY_SSH_KEY secret}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set the pinned production DEPLOY_KNOWN_HOSTS secret}"
+          umask 077
+          key_file="$RUNNER_TEMP/accounting-deploy-key"
+          known_hosts_file="$RUNNER_TEMP/accounting-known-hosts"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key_file"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$known_hosts_file"
+          ssh -T \
+            -i "$key_file" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$known_hosts_file" \
+            -p "${DEPLOY_PORT:-22}" \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            verify
+
   deploy:
     name: Deploy to Oracle Always Free
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check-latest-main.outputs.is_latest == 'true' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.check-latest-main.outputs.is_latest == 'true' &&
+      vars.PRODUCTION_DEPLOY_ENABLED == 'true' &&
+      (
+        github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && inputs.operation == 'deploy')
+      )
     needs: check-latest-main
     runs-on: ubuntu-24.04
     environment: production
