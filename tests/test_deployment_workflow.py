@@ -54,7 +54,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("accounting-auth-check", verify_job)
 
         verified = subprocess.run(
-            [str(SSH_COMMAND)],
+            ["bash", str(SSH_COMMAND)],
             check=False,
             capture_output=True,
             text=True,
@@ -64,7 +64,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("SSH authentication is valid", verified.stdout)
 
         rejected = subprocess.run(
-            [str(SSH_COMMAND)],
+            ["bash", str(SSH_COMMAND)],
             check=False,
             capture_output=True,
             text=True,
