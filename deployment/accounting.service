@@ -1,0 +1,26 @@
+[Unit]
+Description=Accounting Business application container
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/var/lib/accounting
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/accounting/accounting.env
+EnvironmentFile=/etc/accounting/platform.env
+EnvironmentFile=/etc/accounting/image.env
+ExecStartPre=-/usr/bin/podman rm -f accounting-business
+ExecStart=/usr/bin/podman run --name accounting-business --rm --read-only --user 10001:10001 --memory=640m --cpus=1 --pids-limit=128 --cap-drop=all --security-opt=no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=32m --volume /var/lib/accounting:/var/lib/accounting${ACCOUNTING_VOLUME_SUFFIX} --env-file /etc/accounting/accounting.env --publish 127.0.0.1:8000:8000 $ACCOUNTING_IMAGE
+ExecStop=/usr/bin/podman stop --time 20 accounting-business
+Restart=always
+RestartSec=5s
+TimeoutStartSec=90
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

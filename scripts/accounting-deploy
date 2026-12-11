@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+readonly APP_IMAGE="ghcr.io/mrwzi/accounting-business"
+readonly DATA_ROOT="/var/lib/accounting"
+readonly BACKUP_ROOT="/var/backups/accounting"
+readonly ENV_FILE="/etc/accounting/accounting.env"
+readonly PLATFORM_FILE="/etc/accounting/platform.env"
+readonly IMAGE_FILE="/etc/accounting/image.env"
+readonly BACKUP_TOOL="/usr/local/lib/accounting/backup_databases.py"
+readonly LOCK_FILE="/run/lock/accounting-production-deploy.lock"
+was_active=0
+deployment_complete=0
+live_migration_started=0
+live_migration_complete=0
+restart_safe=1
+old_image=""
+snapshot=""
+
+sha=${1:-}
+if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "Invalid release identifier." >&2
+  exit 64
+fi
+image="${APP_IMAGE}:${sha}"
+
+write_image_config() {
+  local value=$1
+  local destination=$(/usr/bin/mktemp /etc/accounting/image.env.XXXXXX)
+  printf 'ACCOUNTING_IMAGE=%s\n' "$value" > "$destination"
+  chmod 600 "$destination"
+  chown root:root "$destination"
+  mv -f "$destination" "$IMAGE_FILE"
+}
+
+exec 9>"$LOCK_FILE"
+if ! /usr/bin/flock -n 9; then
+  echo "Another Accounting deployment is running; this run was rejected." >&2
+  exit 75
+fi
+
+if [[ ! -r "$ENV_FILE" ]]; then
+  echo "Missing root-owned Accounting environment file." >&2
+  exit 78
+fi
+# This file is created by the root-only bootstrap and must stay root-writable.
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+if [[ ! -r "$PLATFORM_FILE" ]]; then
+  echo "Missing root-owned platform settings file." >&2
+  exit 78
+fi
+set -a
+# shellcheck disable=SC1090
+. "$PLATFORM_FILE"
+set +a
+ACCOUNTING_VOLUME_SUFFIX=${ACCOUNTING_VOLUME_SUFFIX:-}
+ACCOUNTING_RO_VOLUME_SUFFIX=${ACCOUNTING_RO_VOLUME_SUFFIX:-}
+if [[ "$ACCOUNTING_VOLUME_SUFFIX" != "" && "$ACCOUNTING_VOLUME_SUFFIX" != ":Z" ]] \
+   || [[ "$ACCOUNTING_RO_VOLUME_SUFFIX" != "" && "$ACCOUNTING_RO_VOLUME_SUFFIX" != ",Z" ]]; then
+  echo "Invalid bind-mount label configuration." >&2
+  exit 78
+fi
+
+for db_path in "${ACCOUNTING_MASTER_DB_PATH:-}" "${ACCOUNTING_BUSINESS_DB_DIR:-}"; do
+  if [[ -z "$db_path" || "$db_path" != "$DATA_ROOT"* ]]; then
+    echo "Database paths must remain below ${DATA_ROOT}; deployment stopped." >&2
+    exit 78
+  fi
+done
+
+if [[ -r "$IMAGE_FILE" ]]; then
+  old_image=$(sed -n 's/^ACCOUNTING_IMAGE=//p' "$IMAGE_FILE")
+  if [[ -n "$old_image" ]]; then
+    old_sha=${old_image#"${APP_IMAGE}:"}
+    if [[ "$old_image" != "${APP_IMAGE}:"* || ! "$old_sha" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "Invalid previously deployed image reference." >&2
+      exit 78
+    fi
+  fi
+fi
+
+registry_token=""
+if ! IFS= read -r registry_token || [[ -z "$registry_token" ]]; then
+  echo "A temporary GitHub package token is required." >&2
+  exit 65
+fi
+if [[ "$old_image" == "$image" ]] && /usr/bin/systemctl is-active --quiet accounting.service; then
+  registry_token=""
+  echo "This release is already active; nothing to do."
+  exit 0
+fi
+auth_file=$(/usr/bin/mktemp /run/accounting-ghcr-auth.XXXXXX)
+chmod 600 "$auth_file"
+printf '{"auths":{}}\n' > "$auth_file"
+manifest_copy=""
+preflight_dir=""
+cleanup() {
+  local status=$?
+  registry_token=""
+  rm -f "$auth_file"
+  if [[ -n "$manifest_copy" ]]; then rm -f "$manifest_copy"; fi
+  if [[ -n "$preflight_dir" ]]; then rm -rf "$preflight_dir"; fi
+  if (( live_migration_started && ! live_migration_complete )); then
+    echo "Live migration did not complete; restoring the verified pre-update database snapshot." >&2
+    if [[ -n "$snapshot" ]] && ACCOUNTING_DATA_ROOT="$DATA_ROOT" \
+       /usr/bin/python3 "$BACKUP_TOOL" --restore-from "$snapshot"; then
+      restart_safe=1
+      echo "Database recovery completed from ${snapshot}." >&2
+    else
+      restart_safe=0
+      echo "Database recovery failed. The service remains stopped; the pre-update snapshot is retained at ${snapshot}." >&2
+    fi
+  fi
+  if (( was_active && ! deployment_complete && restart_safe )); then
+    if [[ -n "$old_image" ]]; then
+      local current_image=""
+      if [[ -r "$IMAGE_FILE" ]]; then
+        current_image=$(sed -n 's/^ACCOUNTING_IMAGE=//p' "$IMAGE_FILE")
+      fi
+      if [[ "$current_image" != "$old_image" ]]; then
+        write_image_config "$old_image" || true
+      fi
+      /usr/bin/systemctl start accounting.service || true
+    else
+      /usr/bin/systemctl stop accounting.service || true
+      rm -f "$IMAGE_FILE"
+    fi
+  fi
+  return "$status"
+}
+trap cleanup EXIT
+if ! printf '%s' "$registry_token" | /usr/bin/podman login --authfile "$auth_file" --username mrwzi --password-stdin ghcr.io >/dev/null; then
+  echo "GitHub Container Registry authentication failed." >&2
+  exit 69
+fi
+registry_token=""
+
+if /usr/bin/systemctl is-active --quiet accounting.service; then was_active=1; fi
+if (( was_active )); then
+  if ! /usr/bin/systemctl stop accounting.service; then
+    echo "Could not stop the application cleanly; deployment aborted before backup." >&2
+    exit 70
+  fi
+  if /usr/bin/systemctl is-active --quiet accounting.service; then
+    echo "Application is still running; deployment aborted before backup." >&2
+    exit 70
+  fi
+fi
+
+stamp=$(date -u +%Y%m%dT%H%M%S%NZ)
+snapshot="${BACKUP_ROOT}/${stamp}-${sha}"
+if ! ACCOUNTING_DATA_ROOT="$DATA_ROOT" \
+     ACCOUNTING_MASTER_DB_PATH="${ACCOUNTING_MASTER_DB_PATH}" \
+     ACCOUNTING_BUSINESS_DB_DIR="${ACCOUNTING_BUSINESS_DB_DIR}" \
+     ACCOUNTING_PROJECT_DIR="/opt/accounting/current" \
+     /usr/bin/python3 "$BACKUP_TOOL" --destination "$snapshot"; then
+  echo "Database backup failed; the new release was not applied." >&2
+  if (( was_active )); then /usr/bin/systemctl start accounting.service || true; fi
+  exit 70
+fi
+if ! /usr/bin/python3 "$BACKUP_TOOL" --prune-backups --backup-root "$BACKUP_ROOT" --keep-last 10 --max-age-days 30; then
+  echo "Backup retention cleanup failed; the new release was not applied." >&2
+  if (( was_active )); then /usr/bin/systemctl start accounting.service || true; fi
+  exit 70
+fi
+
+if ! /usr/bin/podman pull --authfile "$auth_file" "$image"; then
+  echo "Release image could not be pulled; restoring the previous service." >&2
+  if (( was_active )); then /usr/bin/systemctl start accounting.service || true; fi
+  exit 69
+fi
+
+preflight_dir="/var/tmp/accounting-preflight-${sha}-$$"
+manifest_copy=$(/usr/bin/mktemp /run/accounting-manifest.XXXXXX)
+cp "$snapshot/manifest.json" "$manifest_copy"
+chmod 644 "$manifest_copy"
+if ! ACCOUNTING_DATA_ROOT="$DATA_ROOT" \
+     ACCOUNTING_MASTER_DB_PATH="${ACCOUNTING_MASTER_DB_PATH}" \
+     ACCOUNTING_BUSINESS_DB_DIR="${ACCOUNTING_BUSINESS_DB_DIR}" \
+     ACCOUNTING_PROJECT_DIR="/opt/accounting/current" \
+     /usr/bin/python3 "$BACKUP_TOOL" --clone-from "$snapshot" --destination "$preflight_dir"; then
+  echo "Could not prepare isolated migration data; existing databases were left intact." >&2
+  if (( was_active )); then /usr/bin/systemctl start accounting.service || true; fi
+  exit 70
+fi
+chown -R 10001:10001 "$preflight_dir"
+chmod 755 "$preflight_dir"
+
+run_migrations() {
+  local mount_dir=$1
+  /usr/bin/podman run --rm --network=none --read-only --user 10001:10001 \
+    --memory=384m --cpus=1 --pids-limit=128 \
+    --cap-drop=all --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+    --volume "${mount_dir}:${DATA_ROOT}${ACCOUNTING_VOLUME_SUFFIX}" \
+    --volume "${manifest_copy}:/run/accounting-manifest.json:ro${ACCOUNTING_RO_VOLUME_SUFFIX}" \
+    --env "ACCOUNTING_MASTER_DB_PATH=${ACCOUNTING_MASTER_DB_PATH}" \
+    --env "ACCOUNTING_BUSINESS_DB_DIR=${ACCOUNTING_BUSINESS_DB_DIR}" \
+    --env "ACCOUNTING_PROJECT_DIR=/app" \
+    --env "ACCOUNTING_PREFLIGHT_MANIFEST=/run/accounting-manifest.json" \
+    --env "SECRET_KEY=deployment-preflight-only-secret-49c2b71a9d4e6031" \
+    --env "COOKIE_SECURE=0" --env "ALLOW_SIGNUPS=0" \
+    "$image" python /app/scripts/preflight_migrations.py
+}
+
+if ! run_migrations "$preflight_dir"; then
+  echo "Migration preflight failed; the live databases were not migrated." >&2
+  if (( was_active )); then /usr/bin/systemctl start accounting.service || true; fi
+  exit 70
+fi
+
+# Migrations are run on the live database only after a backup and a successful
+# run against a disk-backed isolated copy. If migration fails, the EXIT handler
+# restores the snapshot before it permits the previous app to restart.
+live_migration_started=1
+restart_safe=0
+if ! run_migrations "$DATA_ROOT"; then
+  echo "Live migration failed. Recovery will use the pre-update backup at ${snapshot}." >&2
+  exit 70
+fi
+live_migration_complete=1
+restart_safe=1
+
+write_image_config "$image"
+
+if ! /usr/bin/systemctl restart accounting.service; then
+  echo "New service failed. Rolling back the application image; keeping the migrated database and backup." >&2
+  if [[ -n "$old_image" ]]; then
+    write_image_config "$old_image"
+    /usr/bin/systemctl restart accounting.service || true
+  else
+    /usr/bin/systemctl stop accounting.service || true
+    rm -f "$IMAGE_FILE"
+  fi
+  exit 70
+fi
+
+healthy=0
+for attempt in $(seq 1 30); do
+  if /usr/bin/curl --silent --show-error --fail --max-time 2 http://127.0.0.1:8000/healthz >/dev/null; then
+    healthy=1
+    break
+  fi
+  sleep 2
+done
+
+if (( ! healthy )); then
+  echo "Health check failed. Rolling back code; keeping database and backup." >&2
+  /usr/bin/systemctl stop accounting.service || true
+  if [[ -n "$old_image" ]]; then
+    write_image_config "$old_image"
+    /usr/bin/systemctl restart accounting.service || true
+  else
+    rm -f "$IMAGE_FILE"
+  fi
+  exit 70
+fi
+
+/usr/bin/systemctl enable accounting.service
+deployment_complete=1
+echo "Release ${sha} is healthy. Database backup: ${snapshot}"

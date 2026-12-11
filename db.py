@@ -1234,11 +1234,35 @@ def set_recurring_active(recurring_id: int, active: bool, actor: str | None):
 ACCOUNTS_TABLE = "accounts"
 
 
+def _validate_unique_account_methods(cur, methods_csv: str, exclude_id: int | None = None):
+    selected = {method.strip() for method in str(methods_csv or "").split(",") if method.strip()}
+    if not selected:
+        raise ValueError("Choose at least one payment method for this account.")
+    rows = cur.execute(
+        "SELECT id, name, payment_method FROM accounts WHERE active = 1"
+    ).fetchall()
+    for row in rows:
+        if exclude_id is not None and int(row["id"]) == int(exclude_id):
+            continue
+        existing = {method.strip() for method in str(row["payment_method"] or "").split(",") if method.strip()}
+        overlap = sorted(selected & existing)
+        if overlap:
+            methods = ", ".join(overlap)
+            raise ValueError(
+                f"{methods} is already tracked by {row['name']}. Edit that account first so each payment method is counted once."
+            )
+
+
 def insert_account(name: str, payment_method: str, starting_balance_usd, starting_balance_date: str,
                     note: str | None = None, created_by: str | None = None):
     now = _now_utc_iso()
     conn = connect()
     cur = conn.cursor()
+    try:
+        _validate_unique_account_methods(cur, payment_method)
+    except Exception:
+        conn.close()
+        raise
     cur.execute(
         """INSERT INTO accounts
            (name, payment_method, starting_balance_usd, starting_balance_date, note, active,
@@ -1270,10 +1294,16 @@ def fetch_accounts(active_only: bool = False):
 def set_account_active(account_id: int, active: bool, actor: str | None):
     conn = connect()
     cur = conn.cursor()
-    row = cur.execute(f"SELECT active FROM {ACCOUNTS_TABLE} WHERE id = ?", (account_id,)).fetchone()
+    row = cur.execute(f"SELECT active, payment_method FROM {ACCOUNTS_TABLE} WHERE id = ?", (account_id,)).fetchone()
     if not row:
         conn.close()
         return False
+    if active:
+        try:
+            _validate_unique_account_methods(cur, row["payment_method"], exclude_id=account_id)
+        except Exception:
+            conn.close()
+            raise
     cur.execute(
         f"UPDATE {ACCOUNTS_TABLE} SET active = ?, updated_at = ? WHERE id = ?",
         (1 if active else 0, _now_utc_iso(), account_id),
@@ -1300,6 +1330,11 @@ def update_account(account_id: int, name: str, payment_method: str, starting_bal
         conn.close()
         return False
     before = dict(row)
+    try:
+        _validate_unique_account_methods(cur, payment_method, exclude_id=account_id)
+    except Exception:
+        conn.close()
+        raise
 
     after = {
         "name": name,
