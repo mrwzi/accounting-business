@@ -217,7 +217,7 @@ jobs:
           ssh_status=$?
           set -e
           if [[ "$ssh_status" -ne 64 || "$response" != *"Accounting release"* ]]; then
-            printf '%s\\n' "$response" >&2
+            printf '%s\n' "$response" >&2
             echo "SSH authentication or forced-command confinement check failed." >&2
             exit 1
           fi
