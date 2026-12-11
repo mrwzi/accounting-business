@@ -40,6 +40,8 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("--keep-last 10", retention)
         verification = workflow.split("  check-latest-main:\n", 1)[1].split("  verify-deployment-access:\n", 1)[0]
         self.assertIn("needs: [publish-image, prune-image-versions]", verification)
+        self.assertIn("vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'", verification)
+        self.assertIn("vars.PRODUCTION_DEPLOY_ENABLED == 'true'", verification)
         self.assertIn("docker manifest inspect", verification)
 
     def test_manual_ssh_check_is_main_only_and_uses_a_read_only_forced_command(self):
@@ -49,7 +51,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", verify_job)
         self.assertIn("inputs.operation == 'verify_ssh'", verify_job)
         self.assertIn("environment: production", verify_job)
-        self.assertRegex(verify_job, r"\n\s+verify\s*\n")
+        self.assertIn("accounting-auth-check", verify_job)
 
         verified = subprocess.run(
             [str(SSH_COMMAND)],
