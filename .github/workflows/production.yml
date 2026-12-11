@@ -133,7 +133,9 @@ jobs:
       always() &&
       github.ref == 'refs/heads/main' &&
       (
-        github.event_name == 'push' ||
+        (github.event_name == 'push' &&
+          (vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true' || vars.PRODUCTION_DEPLOY_ENABLED == 'true')
+        ) ||
         (
           github.event_name == 'workflow_dispatch' &&
           (inputs.operation == 'publish' || inputs.operation == 'deploy')
