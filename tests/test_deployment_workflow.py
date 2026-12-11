@@ -1,19 +1,33 @@
-"""Keep production deployment disabled until an operator enables its gate."""
+"""Keep production actions guarded and verify SSH without deploying."""
 
+import os
+import subprocess
 import unittest
 from pathlib import Path
 
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "production.yml"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "production.yml"
+SSH_COMMAND = ROOT / "scripts" / "accounting-ssh-command"
 
 
 class DeploymentWorkflowTests(unittest.TestCase):
+    def test_manual_dispatch_has_three_explicit_actions_and_defaults_to_publish(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        dispatch = workflow.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("type: choice", dispatch)
+        self.assertIn("default: publish", dispatch)
+        self.assertIn("- publish", dispatch)
+        self.assertIn("- verify_ssh", dispatch)
+        self.assertIn("- deploy", dispatch)
+
     def test_main_image_publication_requires_its_own_opt_in(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         publish_job = workflow.split("  publish-image:\n", 1)[1].split("  prune-image-versions:\n", 1)[0]
-        self.assertIn("github.event_name == 'push'", publish_job)
         self.assertIn("github.ref == 'refs/heads/main'", publish_job)
         self.assertIn("vars.PRODUCTION_IMAGE_PUBLISH_ENABLED == 'true'", publish_job)
+        self.assertIn("github.event_name == 'push'", publish_job)
+        self.assertIn("inputs.operation == 'publish'", publish_job)
         self.assertIn("environment: production", publish_job)
 
     def test_published_images_have_bounded_registry_retention_before_deploy(self):
@@ -24,14 +38,44 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("contents: read", retention)
         self.assertIn("packages: write", retention)
         self.assertIn("--keep-last 10", retention)
-        deployment = workflow.split("  check-latest-main:\n", 1)[1]
-        self.assertIn("needs: [publish-image, prune-image-versions]", deployment)
+        verification = workflow.split("  check-latest-main:\n", 1)[1].split("  verify-deployment-access:\n", 1)[0]
+        self.assertIn("needs: [publish-image, prune-image-versions]", verification)
+        self.assertIn("docker manifest inspect", verification)
 
-    def test_deploy_job_requires_explicit_production_enablement(self):
+    def test_manual_ssh_check_is_main_only_and_uses_a_read_only_forced_command(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        verify_job = workflow.split("  verify-deployment-access:\n", 1)[1].split("  deploy:\n", 1)[0]
+        self.assertIn("github.event_name == 'workflow_dispatch'", verify_job)
+        self.assertIn("github.ref == 'refs/heads/main'", verify_job)
+        self.assertIn("inputs.operation == 'verify_ssh'", verify_job)
+        self.assertIn("environment: production", verify_job)
+        self.assertRegex(verify_job, r"\n\s+verify\s*\n")
+
+        verified = subprocess.run(
+            [str(SSH_COMMAND)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "SSH_ORIGINAL_COMMAND": "verify"},
+        )
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertIn("SSH authentication is valid", verified.stdout)
+
+        rejected = subprocess.run(
+            [str(SSH_COMMAND)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "SSH_ORIGINAL_COMMAND": "id"},
+        )
+        self.assertEqual(rejected.returncode, 64)
+        self.assertIn("Only a pinned Accounting release can be deployed", rejected.stderr)
+
+    def test_deploy_job_requires_branch_latest_image_switch_and_manual_choice(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         deploy_job = workflow.split("  deploy:\n", 1)[1]
-        self.assertIn("github.event_name == 'push'", deploy_job)
         self.assertIn("github.ref == 'refs/heads/main'", deploy_job)
+        self.assertIn("inputs.operation == 'deploy'", deploy_job)
         self.assertIn("needs.check-latest-main.outputs.is_latest == 'true'", deploy_job)
         self.assertIn("vars.PRODUCTION_DEPLOY_ENABLED == 'true'", deploy_job)
         self.assertIn("DEPLOY_HOST", deploy_job)
@@ -39,10 +83,9 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("DEPLOY_KNOWN_HOSTS", deploy_job)
 
     def test_database_data_and_secrets_are_excluded_from_git_and_images(self):
-        root = WORKFLOW.parents[2]
-        gitignore = (root / ".gitignore").read_text(encoding="utf-8")
-        dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
-        service = (root / "deployment" / "accounting.service").read_text(encoding="utf-8")
+        gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+        service = (ROOT / "deployment" / "accounting.service").read_text(encoding="utf-8")
         for pattern in (".env", "instance/", "*.db", "*.sqlite", "*.sqlite3"):
             self.assertIn(pattern, gitignore)
         for pattern in (".env", "instance", "*.db", "*.sqlite", "*.sqlite3"):
