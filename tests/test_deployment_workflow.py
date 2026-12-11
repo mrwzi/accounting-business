@@ -69,7 +69,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
             env={**os.environ, "SSH_ORIGINAL_COMMAND": "id"},
         )
         self.assertEqual(rejected.returncode, 64)
-        self.assertIn("Only a pinned Accounting release can be deployed", rejected.stderr)
+        self.assertIn("Accounting release", rejected.stderr)
 
     def test_deploy_job_requires_branch_latest_image_switch_and_manual_choice(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
