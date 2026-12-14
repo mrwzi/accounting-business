@@ -7,7 +7,6 @@ launcher loads that application without touching accounting.db.
 
 import builtins
 import hmac
-import html
 import inspect
 import json
 import os
@@ -20,7 +19,6 @@ from importlib.machinery import SourcelessFileLoader
 from pathlib import Path
 from uuid import uuid4
 
-import requests
 from flask import abort, after_this_request, flash, g, has_request_context, jsonify, request, send_file, session
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -124,14 +122,12 @@ def _safe_core_print(*args, **kwargs):
 
 _core.__dict__["print"] = _safe_core_print
 
-# Maintained integration layer.  The recovered core is deliberately left
-# untouched: it continues to own the existing journal and UI routes while this
-# source file owns integrations and new processor-specific behaviour.
+# Maintained app layer. The recovered core is deliberately left untouched: it
+# continues to own the existing journal and UI routes while this source file
+# adds the current workspace, currency, and payment processor behavior.
 PAYMENT_METHOD_OPTIONS = ("Cash", "e-Transfer", "Card", "Crypto", "Stripe", "PayPal", "Other")
 PAYMENT_METHODS = frozenset(PAYMENT_METHOD_OPTIONS)
 PROCESSOR_METHODS = frozenset({"Stripe", "PayPal"})
-CATALOG_CACHE_SECONDS = max(30, int(os.environ.get("ACCDIVIDE_CATALOG_CACHE_SECONDS", "300")))
-_catalog_cache = {"expires": 0.0, "products": None}
 SYSTEM_EXPENSE_TEMPLATES = {
     "other": {"label": "Other Expense", "category": "Other Expense"},
     "stripe_processing_fee": {"label": "Stripe processing fee", "category": "Processor fee"},
@@ -158,88 +154,6 @@ def _configure_core_options():
     _core.EXPENSE_TEMPLATES.update(SYSTEM_EXPENSE_TEMPLATES)
 
 
-def _catalog_products():
-    """Read active AccDivide products only; failure never empties the form."""
-    now = time.monotonic()
-    if _catalog_cache["products"] is not None and now < _catalog_cache["expires"]:
-        return _catalog_cache["products"]
-    url = (os.environ.get("ACCDIVIDE_CATALOG_URL") or "").strip()
-    token = (os.environ.get("ACCDIVIDE_CATALOG_TOKEN") or "").strip()
-    if url and token:
-        try:
-            response = requests.get(url, headers={"X-Accounting-Token": token}, timeout=5)
-            response.raise_for_status()
-            payload = response.json()
-            products = _products_from_payload(payload)
-            if products:
-                _catalog_cache.update(expires=now + CATALOG_CACHE_SECONDS, products=products)
-                return products
-        except (requests.RequestException, ValueError):
-            _core.app.logger.warning("AccDivide authenticated catalog refresh failed; trying public catalog fallback")
-
-    # The primary integration above remains the authenticated API. This
-    # read-only fallback keeps Accounting current while an already-running
-    # AccDivide process is waiting for its next restart to load that endpoint.
-    fallback_url = (os.environ.get("ACCDIVIDE_PUBLIC_CATALOG_URL") or "").strip()
-    if fallback_url:
-        try:
-            response = requests.get(fallback_url, timeout=5)
-            response.raise_for_status()
-            products = _products_from_public_catalog_html(response.text)
-            offers_url = (os.environ.get("ACCDIVIDE_PUBLIC_OFFERS_URL") or "").strip()
-            if offers_url:
-                offers_response = requests.get(offers_url, timeout=5)
-                offers_response.raise_for_status()
-                products.update(_products_from_public_offers_html(offers_response.text))
-            if products:
-                _catalog_cache.update(expires=now + CATALOG_CACHE_SECONDS, products=products)
-                return products
-        except requests.RequestException:
-            _core.app.logger.warning("AccDivide public catalog fallback refresh failed; retaining last known catalog")
-    return _catalog_cache["products"] or _core.PRODUCTS
-
-
-def _products_from_payload(payload):
-    products = {}
-    for item in payload.get("products", []) if isinstance(payload, dict) else []:
-        slug = str(item.get("slug") or "").strip()
-        name = str(item.get("name") or "").strip()
-        if slug and name:
-            products[slug] = {"label": name, "category": str(item.get("category") or name)}
-    return products
-
-
-def _products_from_public_catalog_html(page: str):
-    """Extract only public active listing names/slugs from AccDivide /products."""
-    products = {}
-    for card in re.findall(r'<article class="catalog-card">(.*?)</article>', page, flags=re.DOTALL):
-        slug_match = re.search(r'action="/buy-now/([a-z0-9-]+)"', card)
-        name_match = re.search(r'<h2>\s*(.*?)\s*</h2>', card, flags=re.DOTALL)
-        if slug_match and name_match:
-            slug = slug_match.group(1).strip()
-            name = html.unescape(re.sub(r'<[^>]+>', '', name_match.group(1))).strip()
-            if slug and name:
-                products[slug] = {"label": name, "category": name}
-    return products
-
-
-def _products_from_public_offers_html(page: str):
-    """Add currently purchasable AccDivide Special Offers using stable offer SKUs."""
-    products = {}
-    for card in re.findall(r'<article class="offer-public-card">(.*?)</article>', page, flags=re.DOTALL):
-        offer_match = re.search(r'href="/offers/([a-f0-9-]{36})"', card)
-        name_match = re.search(r'<h2>\s*<a[^>]*>\s*(.*?)\s*</a>\s*</h2>', card, flags=re.DOTALL)
-        if offer_match and name_match:
-            offer_id = offer_match.group(1).strip()
-            name = html.unescape(re.sub(r'<[^>]+>', '', name_match.group(1))).strip()
-            if offer_id and name:
-                products[f"offer:{offer_id}"] = {
-                    "label": f"{name} (Special Offer)",
-                    "category": "Special Offer",
-                }
-    return products
-
-
 def _business_products():
     # The recovered core requires a non-empty product key.  Keep a neutral
     # built-in choice so a business can record general income without having
@@ -259,21 +173,12 @@ def _initialize_legacy_database():
         _core.db.reset_active_database(token)
 
 
-def _refresh_live_catalog():
+def _refresh_business_products():
     # Products are tenant data; never use another business's catalogue.
     if session.get("logged_in") and getattr(g, "business", None):
         _core.PRODUCTS = _business_products()
         _core.EXPENSE_TEMPLATES = {**SYSTEM_EXPENSE_TEMPLATES}
-        return    # The route still gets a dict, preserving the current template contract.
-    products = _catalog_products()
-    _core.PRODUCTS = products
-    # Expense product costs use exactly the same active catalog as sales;
-    # non-product accounting categories are retained separately.
-    _core.EXPENSE_TEMPLATES = {
-        **{slug: {"label": item["label"], "category": item["category"]}
-           for slug, item in products.items()},
-        **SYSTEM_EXPENSE_TEMPLATES,
-    }
+    return None
 
 
 def _processor_fee_template(method: str, event: str) -> str:
@@ -936,7 +841,7 @@ def _format_native_money(value):
 
 _core.compute_amount_usd_and_fx = _compute_native_amount
 _core.format_money = _format_native_money
-_core.app.before_request(_refresh_live_catalog)
+_core.app.before_request(_refresh_business_products)
 
 # The compiled route passes its legacy amount field to db.insert_revenue().
 # Intercept only the new optional retained-amount form value, keeping the route
@@ -1016,7 +921,7 @@ def new_revenue():
     return _core.render_template(
         "revenue_form.html", partners=_core.config.PARTNERS,
         revenue_templates=_core.REVENUE_TEMPLATES, products=_core.PRODUCTS,
-        payment_methods=list(PAYMENT_METHOD_OPTIONS),
+        payment_methods=list(PAYMENT_METHOD_OPTIONS), today=date.today().isoformat(),
     )
 
 
@@ -1029,6 +934,7 @@ def new_expense():
         "expense_form.html", partners=_core.config.PARTNERS,
         has_partner_split=len(_core.config.PARTNERS) > 1,
         expense_templates=_core.EXPENSE_TEMPLATES, payment_methods=list(PAYMENT_METHOD_OPTIONS),
+        today=date.today().isoformat(),
     )
 
 
@@ -1298,59 +1204,6 @@ def restore_business_backup():
         temp_path.unlink(missing_ok=True)
     return _core.redirect(_core.url_for("tools"))
 
-@_core.app.post("/api/integrations/confirmed-payment")
-def ingest_confirmed_payment():
-    """Optional server-to-server importer, intentionally restricted to confirmed events.
-
-    AccDivide may call this *from verified webhook processing only*.  Browser
-    return/success pages cannot authenticate to this endpoint and are rejected.
-    """
-    token = (os.environ.get("ACCOUNTING_INGEST_TOKEN") or "").strip()
-    supplied = request.headers.get("X-Accounting-Token", "")
-    if not token or not hmac.compare_digest(supplied, token):
-        abort(401)
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict) or str(body.get("status") or "").lower() != "confirmed":
-        return jsonify({"ok": False, "error": "confirmed_webhook_required"}), 400
-    method = str(body.get("payment_method") or "")
-    if method not in {"Stripe", "PayPal", "Crypto"}:
-        return jsonify({"ok": False, "error": "unsupported_payment_method"}), 400
-    try:
-        gross = float(body["gross_sale_amount"])
-        profit = float(body["profit_kept"])
-        fx = float(body.get("fx_to_usd") or 1)
-    except (KeyError, TypeError, ValueError):
-        return jsonify({"ok": False, "error": "invalid_amounts"}), 400
-    if gross < 0 or profit < 0 or profit > gross:
-        return jsonify({"ok": False, "error": "invalid_sale_amounts"}), 400
-    event_id = str(body.get("event_id") or "").strip()
-    product = str(body.get("product") or "").strip()
-    if not event_id or not product:
-        return jsonify({"ok": False, "error": "event_id_and_product_required"}), 400
-    collected_by = str(body.get("collected_by") or (getattr(_core.config, "PARTNERS", [""])[0])).strip()
-    if collected_by not in _core.config.PARTNERS:
-        return jsonify({"ok": False, "error": "invalid_collector"}), 400
-    currency = str(body.get("currency") or "USD").upper()
-    entry_id = _core.db.insert_revenue(
-        str(body.get("entry_date") or date.today()), f"{method} confirmed sale",
-        gross, currency, fx, gross * fx, collected_by,
-        f"Confirmed {method} webhook event {event_id}", created_by="accdivide-webhook",
-        idempotency_key=f"accdivide-confirmed-{method.lower()}-{event_id}",
-        template=_template_from_payment_method(method), category=f"{method} Sale",
-        payment_method=method, gross_sale_amount=gross, profit_kept_amount=profit, product=product,
-    )
-    fee = gross - profit
-    if fee > 0 and method in PROCESSOR_METHODS:
-        _core.db.insert_expense(
-            str(body.get("entry_date") or date.today()), f"{method} processing fee", fee,
-            currency, fx, fee * fx, collected_by, 1, None,
-            f"Processor fee for confirmed {method} event {event_id}", created_by="accdivide-webhook",
-            idempotency_key=f"accdivide-fee-{method.lower()}-{event_id}",
-            template=_processor_fee_template(method, "sale"), category="Processor fee",
-            payment_method=method,
-        )
-    return jsonify({"ok": True, "revenue_id": entry_id}), 201
-
 # Replace legacy environment-only authentication and add first-run pages.
 _original_partner_settings = _core.app.view_functions["partner_settings"]
 _core.app.jinja_env.globals["is_owner"] = _is_owner
@@ -1371,6 +1224,20 @@ _core.app.add_url_rule("/products", endpoint="products_page", view_func=products
 _core.app.add_url_rule("/businesses/<int:business_id>/select", endpoint="select_business", view_func=select_business, methods=["POST"])
 _core.app.add_url_rule("/businesses/new", endpoint="new_business", view_func=new_business, methods=["GET", "POST"])
 _core.app.add_url_rule("/language", endpoint="choose_language", view_func=choose_language, methods=["POST"])
+
+
+def logout():
+    session.clear()
+    return _core.redirect(_core.url_for("login"))
+
+
+# Signing out changes session state, so keep it behind the same CSRF protection
+# as the app's other form actions instead of allowing a GET link to do it.
+for _logout_rule in _core.app.url_map.iter_rules("logout"):
+    _logout_rule.methods.discard("GET")
+    _logout_rule.methods.add("POST")
+_core.app.view_functions["logout"] = logout
+
 for _name in dir(_core):
     if not _name.startswith("__"):
         globals()[_name] = getattr(_core, _name)

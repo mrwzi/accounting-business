@@ -20,7 +20,7 @@
     <div class="form-grid">
       <div class="field">
         <label for="revenue_entry_date" class="muted">Date</label>
-        <input id="revenue_entry_date" name="entry_date" type="date" value="{{ edit_row.entry_date if edit_row else '' }}">
+        <input id="revenue_entry_date" name="entry_date" type="date" value="{{ edit_row.entry_date if edit_row else today }}" required>
       </div>
 
       <div class="field">

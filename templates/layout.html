@@ -31,7 +31,10 @@
             {% if language_packs %}<form method="post" action="{{ url_for('choose_language') }}" class="action-menu-language"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label class="muted small">{{ t('menu.language', 'Language') }}<select name="language" onchange="this.form.submit()">{% for language in language_packs %}<option value="{{ language.code }}" {{ 'selected' if language.code == current_language.code else '' }}>{{ language.name }}</option>{% endfor %}</select></label></form>{% endif %}
             <a class="menu-link" href="{{ url_for('new_business') }}">{{ t('menu.new_business', 'New business') }}</a>
             <a class="menu-link" href="{{ url_for('change_password') }}">{{ t('menu.password', 'Change password') }}</a>
-            <a class="menu-link" href="{{ url_for('logout') }}">{{ t('menu.logout', 'Log out') }}</a>
+            <form method="post" action="{{ url_for('logout') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="menu-link menu-button" type="submit">{{ t('menu.logout', 'Log out') }}</button>
+            </form>
           </div>
         </details>
       </div>
