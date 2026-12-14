@@ -223,17 +223,40 @@ jobs:
           fi
           echo "SSH key authenticated; the server rejected the non-deploy probe safely."
 
+  validate-deployment-request:
+    name: Validate deployment request
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'deploy')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Require main and deployment authorization
+        env:
+          DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "Deployments are restricted to main." >&2; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$DEPLOY_ENABLED" == "true" ]] || { echo "Manual deployment requires PRODUCTION_DEPLOY_ENABLED=true." >&2; exit 1; }
+          fi
+
   deploy:
     name: Deploy to Oracle Always Free
     if: >-
+      !cancelled() &&
       github.ref == 'refs/heads/main' &&
+      needs.regression-tests.result == 'success' &&
+      needs.check-latest-main.result == 'success' &&
       needs.check-latest-main.outputs.is_latest == 'true' &&
+      needs.validate-deployment-request.result == 'success' &&
       vars.PRODUCTION_DEPLOY_ENABLED == 'true' &&
       (
         github.event_name == 'push' ||
         (github.event_name == 'workflow_dispatch' && inputs.operation == 'deploy')
       )
-    needs: check-latest-main
+    needs: [regression-tests, check-latest-main, validate-deployment-request]
     runs-on: ubuntu-24.04
     environment: production
     permissions:
@@ -270,3 +293,34 @@ jobs:
             -p "${DEPLOY_PORT:-22}" \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
             "deploy ghcr.io/mrwzi/accounting-business:${GITHUB_SHA}"
+
+  confirm-requested-deployment:
+    name: Fail if an authorized deployment did not run
+    if: >-
+      always() &&
+      (
+        (github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+        ) ||
+        (github.event_name == 'workflow_dispatch' && inputs.operation == 'deploy')
+      )
+    needs: [regression-tests, check-latest-main, validate-deployment-request, deploy]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Require every deployment gate and the deployment job to succeed
+        env:
+          TEST_RESULT: ${{ needs.regression-tests.result }}
+          RELEASE_RESULT: ${{ needs.check-latest-main.result }}
+          IS_LATEST: ${{ needs.check-latest-main.outputs.is_latest }}
+          REQUEST_RESULT: ${{ needs.validate-deployment-request.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        run: |
+          set -euo pipefail
+          [[ "$TEST_RESULT" == "success" ]] || { echo "Regression tests did not succeed: $TEST_RESULT" >&2; exit 1; }
+          [[ "$RELEASE_RESULT" == "success" ]] || { echo "Release verification did not succeed: $RELEASE_RESULT" >&2; exit 1; }
+          [[ "$IS_LATEST" == "true" ]] || { echo "The release is not the current main commit." >&2; exit 1; }
+          [[ "$REQUEST_RESULT" == "success" ]] || { echo "Deployment request validation did not succeed: $REQUEST_RESULT" >&2; exit 1; }
+          [[ "$DEPLOY_RESULT" == "success" ]] || { echo "Authorized deployment did not succeed: $DEPLOY_RESULT" >&2; exit 1; }

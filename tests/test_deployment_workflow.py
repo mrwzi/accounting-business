@@ -76,13 +76,37 @@ class DeploymentWorkflowTests(unittest.TestCase):
     def test_deploy_job_requires_branch_latest_image_switch_and_manual_choice(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         deploy_job = workflow.split("  deploy:\n", 1)[1]
+        self.assertIn("!cancelled()", deploy_job)
         self.assertIn("github.ref == 'refs/heads/main'", deploy_job)
         self.assertIn("inputs.operation == 'deploy'", deploy_job)
+        self.assertIn("needs: [regression-tests, check-latest-main, validate-deployment-request]", deploy_job)
+        self.assertIn("needs.regression-tests.result == 'success'", deploy_job)
+        self.assertIn("needs.check-latest-main.result == 'success'", deploy_job)
         self.assertIn("needs.check-latest-main.outputs.is_latest == 'true'", deploy_job)
+        self.assertIn("needs.validate-deployment-request.result == 'success'", deploy_job)
         self.assertIn("vars.PRODUCTION_DEPLOY_ENABLED == 'true'", deploy_job)
         self.assertIn("DEPLOY_HOST", deploy_job)
         self.assertIn("DEPLOY_SSH_KEY", deploy_job)
         self.assertIn("DEPLOY_KNOWN_HOSTS", deploy_job)
+
+    def test_manual_deploy_request_fails_if_branch_or_switch_is_wrong(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        request = workflow.split("  validate-deployment-request:\n", 1)[1].split("  deploy:\n", 1)[0]
+        self.assertIn("github.event_name == 'workflow_dispatch'", request)
+        self.assertIn("inputs.operation == 'deploy'", request)
+        self.assertIn('"$GITHUB_REF" == "refs/heads/main"', request)
+        self.assertIn('"$DEPLOY_ENABLED" == "true"', request)
+        self.assertIn("exit 1", request)
+
+    def test_authorized_deployment_cannot_be_reported_successfully_when_skipped(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        monitor = workflow.split("  confirm-requested-deployment:\n", 1)[1]
+        self.assertIn("always()", monitor)
+        self.assertIn("needs.deploy.result", monitor)
+        self.assertIn('"$DEPLOY_RESULT" == "success"', monitor)
+        self.assertIn('"$TEST_RESULT" == "success"', monitor)
+        self.assertIn('"$RELEASE_RESULT" == "success"', monitor)
+        self.assertIn('"$IS_LATEST" == "true"', monitor)
 
     def test_database_data_and_secrets_are_excluded_from_git_and_images(self):
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
