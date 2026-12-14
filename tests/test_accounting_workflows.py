@@ -6,6 +6,7 @@ import re
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 
@@ -83,6 +84,28 @@ class AccountingWorkflowTests(unittest.TestCase):
         response = self.client.get("/revenue/new")
         self.assertIn(b"General income", response.data)
         self.assertNotIn(b"Avast Pro Antivirus", response.data)
+
+    def test_new_income_and_expense_start_with_today(self):
+        today = date.today().isoformat().encode()
+        income_path = next(rule.rule for rule in accounting_app.app.url_map.iter_rules("new_revenue") if "GET" in rule.methods)
+        expense_path = next(rule.rule for rule in accounting_app.app.url_map.iter_rules("new_expense") if "GET" in rule.methods)
+        income = self.client.get(income_path)
+        expense = self.client.get(expense_path)
+        self.assertIn(b'name="entry_date" type="date" value="' + today + b'" required', income.data)
+        self.assertIn(b'name="entry_date" type="date" value="' + today + b'" required', expense.data)
+
+    def test_logout_requires_post_and_csrf(self):
+        self.assertEqual(self.client.get("/logout").status_code, 405)
+        self.assertEqual(self.client.post("/logout").status_code, 403)
+        token = self._csrf("/")
+        response = self.client.post("/logout", data={"csrf_token": token})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login", response.headers["Location"])
+        self.assertEqual(self.client.get("/").status_code, 302)
+
+    def test_accounting_has_no_external_payment_ingest_route(self):
+        response = self.client.get("/api/integrations/confirmed-payment")
+        self.assertEqual(response.status_code, 404)
 
     def test_business_name_can_be_changed_in_settings(self):
         response = self.client.post("/tools", data={
